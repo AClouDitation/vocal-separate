@@ -1,4 +1,10 @@
 (() => {
+    const apiUrl = (path) => (window.VocalSeparateConfig ? window.VocalSeparateConfig.apiUrl(path) : path);
+    const downloadUrl = (path, filename) => (
+        window.VocalSeparateConfig
+            ? window.VocalSeparateConfig.downloadUrl(path, filename)
+            : path
+    );
     const STEM_ORDER = ["vocals", "accompaniment", "instrumental", "drums", "bass", "guitar", "piano", "other"];
     const STEM_COLORS = {
         vocals: "#a855f7",
@@ -227,7 +233,7 @@
             const formData = new FormData();
             formData.append("audio", file);
             const xhr = new XMLHttpRequest();
-            xhr.open("POST", "/upload");
+            xhr.open("POST", apiUrl("/upload"));
             xhr.upload.onprogress = (e) => {
                 if (e.lengthComputable && onProgress) {
                     onProgress(Math.round((e.loaded / e.total) * 100));
@@ -278,7 +284,7 @@
             $("uploadedFileName").textContent = res.data;
             $("uploadedFileMsg").textContent = res.msg || "Ready to separate";
             $("downloadMp3Btn").style.display = "none";
-            $("previewAudio").src = `/static/tmp/${encodeURIComponent(res.data)}`;
+            $("previewAudio").src = apiUrl(`/static/tmp/${encodeURIComponent(res.data)}`);
             $("uploadedFile").classList.add("show");
             $("processStatus").textContent = "Ready to separate";
             showToast("File uploaded");
@@ -317,7 +323,7 @@
         pctText.textContent = "4%";
 
         try {
-            const createResp = await fetch("/youtube", {
+            const createResp = await fetch(apiUrl("/youtube"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ url })
@@ -330,7 +336,7 @@
             const jobId = created.job_id;
             while (true) {
                 await new Promise((r) => setTimeout(r, 350));
-                const pollResp = await fetch(`/jobs/${encodeURIComponent(jobId)}`);
+                const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
                 const job = await pollResp.json();
                 if (job.code !== 0) {
                     throw new Error(job.msg || "Lost connection to YouTube download job.");
@@ -371,10 +377,10 @@
                             ? `From YouTube (${res.uploader}) • Ready to separate`
                             : "Downloaded from YouTube • Ready to separate";
                         const dlBtn = $("downloadMp3Btn");
-                        dlBtn.href = res.mp3_url;
+                        dlBtn.href = downloadUrl(res.mp3_url, res.mp3_name);
                         dlBtn.download = res.mp3_name;
                         dlBtn.style.display = "";
-                        $("previewAudio").src = res.mp3_url;
+                        $("previewAudio").src = apiUrl(res.mp3_url);
                         $("uploadedFile").classList.add("show");
                         showToast(`Downloaded "${res.title}.mp3"`);
                     }
@@ -486,7 +492,7 @@
                         <span class="batch-file-name" title="${escapeHtml(titleText)}">${escapeHtml(it.wavName || it.origName)}</span>
                         <div class="batch-row-right">
                             <span class="batch-pill ${pillClass}">${escapeHtml(it.stage)}</span>
-                            ${it.mp3Url ? `<a class="batch-mini-btn" href="${it.mp3Url}" download="${escapeHtml(it.mp3Name || it.origName)}" style="text-decoration:none" title="Download MP3">MP3</a>` : ""}
+                            ${it.mp3Url ? `<a class="batch-mini-btn" href="${escapeHtml(downloadUrl(it.mp3Url, it.mp3Name || it.origName))}" download="${escapeHtml(it.mp3Name || it.origName)}" style="text-decoration:none" title="Download MP3">MP3</a>` : ""}
                             ${it.result ? `<button type="button" class="batch-mini-btn play" data-batch-action="load">Open in Mixer</button>` : ""}
                             ${(!state.isProcessing && !state.isUploading) ? `<button type="button" class="batch-mini-btn" data-batch-action="remove" title="Remove">&times;</button>` : ""}
                         </div>
@@ -524,7 +530,7 @@
 
     async function fetchModelStatuses() {
         try {
-            const resp = await fetch("/models/status");
+            const resp = await fetch(apiUrl("/models/status"));
             const res = await resp.json();
             if (res.code !== 0 || !res.models) return;
             state.modelStatuses = res.models;
@@ -546,16 +552,23 @@
             const key = el.dataset.modelStatus;
             const info = state.modelStatuses[key];
             if (!info) return;
-            el.className = `model-status ${info.state}`;
-            if (info.state === "loaded") {
+            if (info.state === "remote") {
+                el.className = "model-status loaded";
+                el.textContent = "Ready (ZeroGPU)";
+            } else if (info.state === "loaded") {
+                el.className = `model-status ${info.state}`;
                 el.textContent = "Ready in memory";
             } else if (info.state === "loading") {
+                el.className = `model-status ${info.state}`;
                 el.textContent = "Preloading...";
             } else if (info.state === "downloading") {
+                el.className = `model-status ${info.state}`;
                 el.textContent = info.progress > 0 ? `Downloading ${info.progress}%...` : "Downloading...";
             } else if (info.state === "cached_on_disk") {
+                el.className = `model-status ${info.state}`;
                 el.textContent = "Downloaded";
             } else {
+                el.className = `model-status ${info.state}`;
                 el.textContent = "Downloads on first run";
             }
         });
@@ -694,7 +707,7 @@
         try {
             let createResp;
             if (isBatch) {
-                createResp = await fetch("/jobs/batch", {
+                createResp = await fetch(apiUrl("/jobs/batch"), {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -709,7 +722,7 @@
                     model: state.selectedModel,
                     quality: state.quality
                 });
-                createResp = await fetch("/jobs", {
+                createResp = await fetch(apiUrl("/jobs"), {
                     method: "POST",
                     headers: { "Content-Type": "application/x-www-form-urlencoded" },
                     body
@@ -726,7 +739,7 @@
 
             while (true) {
                 await new Promise((r) => setTimeout(r, 350));
-                const pollResp = await fetch(`/jobs/${encodeURIComponent(jobId)}`);
+                const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
                 const job = await pollResp.json();
                 if (job.code !== 0) {
                     throw new Error(job.msg || "Lost connection to job.");
@@ -824,7 +837,7 @@
     // Library
     async function fetchLibrary() {
         try {
-            const resp = await fetch("/history");
+            const resp = await fetch(apiUrl("/history"));
             const res = await resp.json();
             if (res.code === 0) {
                 state.tracks = res.tracks || [];
@@ -901,7 +914,7 @@
         state.stems = sorted.map((s) => {
             const audio = new Audio();
             audio.preload = "auto";
-            audio.src = s.url;
+            audio.src = apiUrl(s.url);
             audio.addEventListener("loadedmetadata", () => {
                 if (Number.isFinite(audio.duration) && audio.duration > state.duration) {
                     state.duration = audio.duration;
@@ -967,7 +980,7 @@
                     </div>
                     <input type="range" class="stem-vol" min="0" max="100" value="${Math.round(s.volume * 100)}" aria-label="${escapeHtml(s.name)} volume">
                     <span class="vol-pct">${Math.round(s.volume * 100)}%</span>
-                    <a class="dl-btn" href="${s.url}" download="${escapeHtml(state.activeTrack.name + "_" + s.filename)}" title="Download ${escapeHtml(s.filename)}" aria-label="Download ${escapeHtml(s.name)}">
+                    <a class="dl-btn" href="${escapeHtml(downloadUrl(s.url, state.activeTrack.name + "_" + s.filename))}" download="${escapeHtml(state.activeTrack.name + "_" + s.filename)}" title="Download ${escapeHtml(s.filename)}" aria-label="Download ${escapeHtml(s.name)}">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
                         </svg>
@@ -1328,7 +1341,7 @@
     async function persistLyrics(trackName, record) {
         if (!trackName || !record) return;
         try {
-            await fetch("/lyrics/save", {
+            await fetch(apiUrl("/lyrics/save"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ track: trackName, lyrics: record })
@@ -1347,7 +1360,7 @@
         try {
             const params = new URLSearchParams({ q });
             if (duration) params.set("duration", String(duration));
-            const resp = await fetch(`/lyrics/search?${params.toString()}`);
+            const resp = await fetch(apiUrl(`/lyrics/search?${params.toString()}`));
             const res = await resp.json();
             if (token !== state.lyricsReqToken) return;
 
@@ -1413,7 +1426,7 @@
         $("lyricsViewport").innerHTML = '<div class="lyrics-placeholder">Searching for synced lyrics...</div>';
 
         try {
-            const resp = await fetch(`/lyrics?track=${encodeURIComponent(trackName)}`);
+            const resp = await fetch(apiUrl(`/lyrics?track=${encodeURIComponent(trackName)}`));
             const res = await resp.json();
             if (token !== state.lyricsReqToken) return;
             const suggested = res.suggested_query || trackName;
@@ -1436,7 +1449,7 @@
         const token = ++state.lyricsReqToken;
         setLyricsBusy(true, "Fingerprinting audio via Shazam...", 35);
         try {
-            const resp = await fetch("/lyrics/fingerprint", {
+            const resp = await fetch(apiUrl("/lyrics/fingerprint"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ track: trackName })
@@ -1485,7 +1498,7 @@
 
         setLyricsBusy(true, `Starting Whisper (${model})...`, 5);
         try {
-            const createResp = await fetch("/lyrics/whisper", {
+            const createResp = await fetch(apiUrl("/lyrics/whisper"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ track: trackName, model, language })
@@ -1500,7 +1513,7 @@
             while (true) {
                 await new Promise((r) => setTimeout(r, 400));
                 if (token !== state.lyricsReqToken) return;
-                const pollResp = await fetch(`/jobs/${encodeURIComponent(jobId)}`);
+                const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
                 const job = await pollResp.json();
                 if (token !== state.lyricsReqToken) return;
                 if (job.code !== 0) {
@@ -1788,6 +1801,30 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
+    async function fetchBackendHealth() {
+        try {
+            const resp = await fetch(apiUrl("/api/health"));
+            const res = await resp.json();
+            if (res.code !== 0) return;
+            const verEl = $("versionBadge");
+            if (verEl && res.version) {
+                verEl.textContent = `v${res.version}`;
+            }
+            const hwEl = $("hwPill");
+            if (hwEl && res.hardware_label) {
+                hwEl.className = `hw-pill ${res.cuda ? "cuda" : "cpu"}`;
+                hwEl.innerHTML = `<span class="hw-dot"></span>${escapeHtml(res.hardware_label)}`;
+            }
+            if (res.models) {
+                state.modelStatuses = res.models;
+                renderModelStatuses();
+            }
+        } catch {
+            // ignore transient network errors on initial load
+        }
+    }
+
+    fetchBackendHealth();
     fetchLibrary();
     fetchModelStatuses();
 })();

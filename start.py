@@ -9,8 +9,9 @@ import threading
 import time
 import uuid
 import wave
+import zipfile
 from urllib.parse import quote, urlparse
-from flask import Flask, request, render_template, jsonify
+from flask import Flask, request, render_template, jsonify, make_response
 import os
 import gevent
 from gevent.pywsgi import WSGIServer, WSGIHandler
@@ -21,7 +22,6 @@ import tqdm
 import vocal
 from vocal import cfg, tool
 from vocal.cfg import ROOT_DIR
-from audio_separator.separator import Separator
 
 _job_local = threading.local()
 _jobs = {}
@@ -107,13 +107,139 @@ file_handler.setLevel(logging.WARNING)
 file_handler.setFormatter(formatter)
 app.logger.addHandler(file_handler)
 
+_DEFAULT_CORS_ORIGINS = [
+    "https://aclouditation.github.io",
+    "http://localhost:23332",
+    "http://127.0.0.1:23332",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+
+
+def _get_remote_gpu_space():
+    val = os.getenv("VOCAL_SEPARATE_GPU_SPACE", "").strip()
+    return val or None
+
+
+def _resolve_cors_origins():
+    raw = os.getenv("VOCAL_SEPARATE_CORS_ORIGINS", "").strip()
+    if raw:
+        return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    return list(_DEFAULT_CORS_ORIGINS)
+
+
+def _resolve_max_upload_bytes():
+    raw = os.getenv("VOCAL_SEPARATE_MAX_UPLOAD_MB", "").strip()
+    if not raw:
+        return None
+    try:
+        mb = float(raw)
+        if mb <= 0:
+            return None
+        return int(mb * 1024 * 1024)
+    except ValueError:
+        return None
+
+
+def _get_hardware_info():
+    remote_space = _get_remote_gpu_space()
+    if remote_space:
+        return True, "HF ZeroGPU • Remote"
+    if cfg.cuda:
+        return True, "CUDA GPU • FP16"
+    return False, "CPU Mode"
+
+
+def _cors_allowed_origin(origin):
+    if not origin:
+        return None
+    origins = _resolve_cors_origins()
+    if "*" in origins:
+        return "*"
+    normalized = origin.strip().rstrip("/")
+    if normalized in origins:
+        return normalized
+    return None
+
+
+@app.before_request
+def _handle_cors_and_limits():
+    if request.method == "OPTIONS":
+        resp = make_response("", 204)
+        return resp
+    max_bytes = _resolve_max_upload_bytes()
+    if max_bytes is not None and request.content_length and request.content_length > max_bytes:
+        mb = round(max_bytes / (1024 * 1024), 1)
+        return jsonify(
+            {
+                "code": 1,
+                "msg": f"File exceeds maximum upload size ({mb} MB).",
+            }
+        ), 413
+
+
+@app.after_request
+def _apply_cors_and_download_headers(response):
+    allowed = _cors_allowed_origin(request.headers.get("Origin"))
+    if allowed:
+        response.headers["Access-Control-Allow-Origin"] = allowed
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = (
+            "Content-Type, Authorization, X-Requested-With"
+        )
+        response.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+        if allowed != "*":
+            response.headers.add("Vary", "Origin")
+
+    if request.args.get("download") == "1" and (
+        request.path.startswith("/static/files/")
+        or request.path.startswith("/static/tmp/")
+    ):
+        dl_name = (request.args.get("filename") or os.path.basename(request.path)).strip()
+        dl_name = re.sub(r'[\r\n"\\]+', "_", dl_name) or "download.wav"
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename*=UTF-8''{quote(dl_name)}"
+        )
+    return response
+
+
+@app.errorhandler(413)
+def _handle_payload_too_large(_err):
+    max_bytes = _resolve_max_upload_bytes()
+    if max_bytes:
+        mb = round(max_bytes / (1024 * 1024), 1)
+        msg = f"File exceeds maximum upload size ({mb} MB)."
+    else:
+        msg = "Uploaded file is too large."
+    return jsonify({"code": 1, "msg": msg}), 413
+
+
+@app.route("/api/health", methods=["GET"])
+def api_health():
+    has_gpu, hw_label = _get_hardware_info()
+    max_bytes = _resolve_max_upload_bytes()
+    return jsonify(
+        {
+            "code": 0,
+            "status": "ok",
+            "version": vocal.version_str,
+            "cuda": has_gpu,
+            "hardware_label": hw_label,
+            "remote_gpu_space": _get_remote_gpu_space(),
+            "max_upload_mb": round(max_bytes / (1024 * 1024), 1) if max_bytes else None,
+            "models": _get_models_status_snapshot(),
+        }
+    )
+
 
 @app.route("/")
 def index():
+    has_gpu, hw_label = _get_hardware_info()
     return render_template(
         "index.html",
         version=vocal.version_str,
-        cuda=cfg.cuda,
+        cuda=has_gpu,
+        hardware_label=hw_label,
         root_dir=ROOT_DIR.replace("\\", "/"),
     )
 
@@ -122,7 +248,9 @@ def index():
 def upload():
     try:
         audio_file = request.files["audio"]
-        noextname, ext = os.path.splitext(audio_file.filename)
+        raw_name = os.path.basename(audio_file.filename or "")
+        noextname, ext = os.path.splitext(raw_name)
+        noextname = noextname.strip() or f"upload_{uuid.uuid4().hex[:8]}"
         ext = ext.lower()
         wav_file = os.path.join(cfg.TMP_DIR, f"{noextname}.wav")
         if os.path.exists(wav_file) and os.path.getsize(wav_file) > 0:
@@ -411,8 +539,17 @@ def _set_model_state(model, state, progress=0, error=None):
 
 
 def _get_models_status_snapshot():
+    remote_space = _get_remote_gpu_space()
     snapshot = {}
     for model in cfg.MODEL_MAP:
+        if remote_space:
+            snapshot[model] = {
+                "state": "remote",
+                "downloaded": True,
+                "progress": 100,
+                "error": None,
+            }
+            continue
         downloaded = _model_exists_locally(model)
         with _model_states_lock:
             entry = dict(_model_states.get(model) or {})
@@ -431,6 +568,84 @@ def _get_models_status_snapshot():
             "error": entry.get("error"),
         }
     return snapshot
+
+
+def _separate_via_remote_space(wav_file, model, quality, dirname):
+    """Delegate stem separation to the companion Hugging Face ZeroGPU Gradio Space."""
+    space_id = _get_remote_gpu_space()
+    if not space_id:
+        raise RuntimeError("VOCAL_SEPARATE_GPU_SPACE is not configured.")
+    try:
+        from gradio_client import Client, handle_file
+    except ImportError as exc:
+        raise RuntimeError(
+            "gradio_client is required for remote ZeroGPU separation. "
+            "Install with `pip install gradio-client`."
+        ) from exc
+
+    hf_token = os.getenv("HF_TOKEN", "").strip() or None
+    client = Client(space_id, token=hf_token)
+    result = client.predict(
+        audio_path=handle_file(wav_file),
+        model_key=model,
+        quality=quality,
+        api_name="/separate_stems",
+    )
+
+    zip_path = result[0] if isinstance(result, (list, tuple)) else result
+    if isinstance(zip_path, dict):
+        zip_path = zip_path.get("path") or zip_path.get("name") or ""
+    if not zip_path or not os.path.isfile(zip_path):
+        raise RuntimeError(f"Remote ZeroGPU Space returned invalid archive path: {result!r}")
+
+    os.makedirs(dirname, exist_ok=True)
+    output_files = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.namelist():
+            fname = os.path.basename(member)
+            if not fname or not fname.lower().endswith(".wav"):
+                continue
+            dest = os.path.join(dirname, fname)
+            with zf.open(member, "r") as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            output_files.append(dest)
+
+    if not output_files:
+        raise RuntimeError("Remote ZeroGPU Space returned an archive with no WAV stems.")
+    output_files.sort()
+    return output_files
+
+
+def _transcribe_via_remote_space(audio_path, model_name, language):
+    """Delegate Whisper lyrics transcription to the companion HF ZeroGPU Space."""
+    space_id = _get_remote_gpu_space()
+    if not space_id:
+        raise RuntimeError("VOCAL_SEPARATE_GPU_SPACE is not configured.")
+    try:
+        from gradio_client import Client, handle_file
+    except ImportError as exc:
+        raise RuntimeError(
+            "gradio_client is required for remote ZeroGPU Whisper transcription. "
+            "Install with `pip install gradio-client`."
+        ) from exc
+
+    hf_token = os.getenv("HF_TOKEN", "").strip() or None
+    client = Client(space_id, token=hf_token)
+    raw = client.predict(
+        audio_path=handle_file(audio_path),
+        model_name=model_name,
+        language=language or "",
+        api_name="/transcribe_whisper",
+    )
+    if isinstance(raw, (list, tuple)):
+        raw = raw[0]
+    if isinstance(raw, str):
+        parsed = json.loads(raw)
+    elif isinstance(raw, dict):
+        parsed = raw
+    else:
+        raise RuntimeError(f"Unexpected remote Whisper response: {raw!r}")
+    return parsed
 
 
 def _configure_separator(separator, quality, dirname):
@@ -484,6 +699,8 @@ def _get_cached_separator(model, quality, dirname, on_load_progress=None):
         progress=0,
     )
 
+    from audio_separator.separator import Separator
+
     sep = Separator(
         output_dir=dirname,
         model_file_dir=cfg.MODEL_DIR,
@@ -530,6 +747,10 @@ def _preload_models_async():
     """Preload locally available models into memory on startup without blocking HTTP.
     Models that do not exist locally are skipped and downloaded on first run.
     """
+    remote_space = _get_remote_gpu_space()
+    if remote_space:
+        print(f"[preload] remote GPU Space configured ({remote_space}); skipping local preload")
+        return
     loaded_count = 0
     for model in cfg.MODEL_MAP:
         if loaded_count >= _MAX_CACHED_MODELS:
@@ -557,20 +778,23 @@ def models_status():
 # Separates an uploaded wav into stems and returns their URLs
 @app.route("/process", methods=["GET", "POST"])
 def process():
-    wav_name = request.form.get("wav_name").strip()
+    wav_name = os.path.basename((request.form.get("wav_name") or "").strip())
     model = request.form.get("model")
     quality = _normalize_quality(request.form.get("quality"))
     wav_file = os.path.join(cfg.TMP_DIR, wav_name)
-    noextname = wav_name[:-4]
-    if not os.path.exists(wav_file):
+    noextname = wav_name[:-4] if wav_name.lower().endswith(".wav") else wav_name
+    if not wav_name or not os.path.exists(wav_file):
         return jsonify({"code": 1, "msg": f"{wav_file} {cfg.transobj['lang5']}"})
     if model not in cfg.MODEL_MAP:
         return jsonify({"code": 1, "msg": f"{model} {cfg.transobj['lang4']}"})
     dirname = os.path.join(cfg.FILES_DIR, noextname)
     try:
-        with _sep_exec_lock:
-            separator, _ = _get_cached_separator(model, quality, dirname)
-            output_files = separator.separate(wav_file, cfg.OUTPUT_NAMES[model])
+        if _get_remote_gpu_space():
+            output_files = _separate_via_remote_space(wav_file, model, quality, dirname)
+        else:
+            with _sep_exec_lock:
+                separator, _ = _get_cached_separator(model, quality, dirname)
+                output_files = separator.separate(wav_file, cfg.OUTPUT_NAMES[model])
     except Exception as e:
         return jsonify({"code": 1, "msg": str(e)})
     return jsonify(_build_track_result(noextname, dirname, output_files))
@@ -632,6 +856,38 @@ def _format_download_stage(model, n, total):
 
 def _run_separation_job(job_id, wav_file, noextname, model, quality, dirname):
     try:
+        if _get_remote_gpu_space():
+            _update_job(
+                job_id,
+                status="running",
+                step=1,
+                progress=12,
+                stage=f"Sending audio to HF ZeroGPU ({model})...",
+            )
+            _update_job(
+                job_id,
+                step=2,
+                progress=35,
+                stage=f"Separating stems on HF ZeroGPU ({model}, {quality})...",
+            )
+            output_files = _separate_via_remote_space(wav_file, model, quality, dirname)
+            _update_job(
+                job_id,
+                step=3,
+                progress=96,
+                stage="Saved separated WAV stems",
+            )
+            _update_job(
+                job_id,
+                status="done",
+                step=3,
+                progress=100,
+                stage="Separation complete",
+                finished_at=time.time(),
+                result=_build_track_result(noextname, dirname, output_files),
+            )
+            return
+
         needs_download = not _model_exists_locally(model)
         _update_job(
             job_id,
@@ -731,79 +987,30 @@ def _run_batch_job(job_id, entries, model, quality):
     completed = 0
     failed = 0
     try:
-        needs_download = not _model_exists_locally(model)
-        _update_job(
-            job_id,
-            status="running",
-            step=1,
-            progress=3,
-            stage=(
-                f"Downloading {model} model (first run)..."
-                if needs_download
-                else f"Loading {model} model for {total_files} files..."
-            ),
-        )
-
-        def on_load_progress(n, total, bar_id, desc):
-            ratio = min(1.0, max(0.0, n / total))
-            pct = 3 + int(ratio * 7)
+        if _get_remote_gpu_space():
             _update_job(
                 job_id,
+                status="running",
                 step=1,
-                progress=pct,
-                stage=_format_download_stage(model, n, total),
+                progress=5,
+                stage=f"Connected to HF ZeroGPU for {total_files} files...",
             )
-
-        with _sep_exec_lock:
-            separator, _ = _get_cached_separator(
-                model, quality, cfg.FILES_DIR, on_load_progress=on_load_progress
-            )
-
             for idx, (wav_file, wav_name, noextname, dirname) in enumerate(entries):
                 file_start = 10.0 + (idx / total_files) * 90.0
                 file_span = 90.0 / total_files
                 _update_batch_item(
-                    job_id, idx, status="running", progress=2, stage="Separating..."
+                    job_id, idx, status="running", progress=25, stage="HF ZeroGPU..."
                 )
                 _update_job(
                     job_id,
                     step=2,
                     progress=int(file_start),
-                    stage=f"File {idx + 1}/{total_files}: {noextname}",
+                    stage=f"File {idx + 1}/{total_files}: {noextname} (HF ZeroGPU)",
                 )
-
-                seen_bars = []
-
-                def make_cb(
-                    i=idx, name=noextname, start=file_start, span=file_span, bars=seen_bars
-                ):
-                    def on_file_progress(n, total, bar_id, desc):
-                        if bar_id not in bars:
-                            bars.append(bar_id)
-                        pass_idx = bars.index(bar_id) + 1
-                        ratio = min(1.0, max(0.0, n / total))
-                        file_pct = min(98, max(2, int(ratio * 95)))
-                        overall_pct = min(99, int(start + ratio * span * 0.95))
-                        if n >= total:
-                            item_stage = "Writing WAVs..."
-                            job_stage = f"File {i + 1}/{total_files}: {name} — Writing WAVs..."
-                        else:
-                            pass_txt = f"pass {pass_idx}, " if pass_idx > 1 else ""
-                            item_stage = f"{pass_txt}{int(n)}/{int(total)}"
-                            job_stage = f"File {i + 1}/{total_files}: {name} ({item_stage})"
-                        _update_batch_item(job_id, i, progress=file_pct, stage=item_stage)
-                        _update_job(job_id, step=2, progress=overall_pct, stage=job_stage)
-
-                    return on_file_progress
-
                 try:
-                    _configure_separator(separator, quality, dirname)
-                    _job_local.progress_cb = make_cb()
-                    try:
-                        output_files = separator.separate(wav_file, cfg.OUTPUT_NAMES[model])
-                    finally:
-                        _job_local.progress_cb = None
-
+                    output_files = _separate_via_remote_space(
+                        wav_file, model, quality, dirname
+                    )
                     result = _build_track_result(noextname, dirname, output_files)
                     completed += 1
                     _update_batch_item(
@@ -815,7 +1022,6 @@ def _run_batch_job(job_id, entries, model, quality):
                         result=result,
                     )
                 except Exception as file_err:
-                    _job_local.progress_cb = None
                     failed += 1
                     app.logger.error(f"[batch:{job_id}:{wav_name}] error: {file_err}")
                     _update_batch_item(
@@ -825,13 +1031,114 @@ def _run_batch_job(job_id, entries, model, quality):
                         stage="Failed",
                         error=str(file_err),
                     )
-
                 _update_job(
                     job_id,
                     completed_count=completed,
                     failed_count=failed,
                     progress=min(99, int(file_start + file_span)),
                 )
+        else:
+            needs_download = not _model_exists_locally(model)
+            _update_job(
+                job_id,
+                status="running",
+                step=1,
+                progress=3,
+                stage=(
+                    f"Downloading {model} model (first run)..."
+                    if needs_download
+                    else f"Loading {model} model for {total_files} files..."
+                ),
+            )
+
+            def on_load_progress(n, total, bar_id, desc):
+                ratio = min(1.0, max(0.0, n / total))
+                pct = 3 + int(ratio * 7)
+                _update_job(
+                    job_id,
+                    step=1,
+                    progress=pct,
+                    stage=_format_download_stage(model, n, total),
+                )
+
+            with _sep_exec_lock:
+                separator, _ = _get_cached_separator(
+                    model, quality, cfg.FILES_DIR, on_load_progress=on_load_progress
+                )
+
+                for idx, (wav_file, wav_name, noextname, dirname) in enumerate(entries):
+                    file_start = 10.0 + (idx / total_files) * 90.0
+                    file_span = 90.0 / total_files
+                    _update_batch_item(
+                        job_id, idx, status="running", progress=2, stage="Separating..."
+                    )
+                    _update_job(
+                        job_id,
+                        step=2,
+                        progress=int(file_start),
+                        stage=f"File {idx + 1}/{total_files}: {noextname}",
+                    )
+
+                    seen_bars = []
+
+                    def make_cb(
+                        i=idx, name=noextname, start=file_start, span=file_span, bars=seen_bars
+                    ):
+                        def on_file_progress(n, total, bar_id, desc):
+                            if bar_id not in bars:
+                                bars.append(bar_id)
+                            pass_idx = bars.index(bar_id) + 1
+                            ratio = min(1.0, max(0.0, n / total))
+                            file_pct = min(98, max(2, int(ratio * 95)))
+                            overall_pct = min(99, int(start + ratio * span * 0.95))
+                            if n >= total:
+                                item_stage = "Writing WAVs..."
+                                job_stage = f"File {i + 1}/{total_files}: {name} — Writing WAVs..."
+                            else:
+                                pass_txt = f"pass {pass_idx}, " if pass_idx > 1 else ""
+                                item_stage = f"{pass_txt}{int(n)}/{int(total)}"
+                                job_stage = f"File {i + 1}/{total_files}: {name} ({item_stage})"
+                            _update_batch_item(job_id, i, progress=file_pct, stage=item_stage)
+                            _update_job(job_id, step=2, progress=overall_pct, stage=job_stage)
+
+                        return on_file_progress
+
+                    try:
+                        _configure_separator(separator, quality, dirname)
+                        _job_local.progress_cb = make_cb()
+                        try:
+                            output_files = separator.separate(wav_file, cfg.OUTPUT_NAMES[model])
+                        finally:
+                            _job_local.progress_cb = None
+
+                        result = _build_track_result(noextname, dirname, output_files)
+                        completed += 1
+                        _update_batch_item(
+                            job_id,
+                            idx,
+                            status="done",
+                            progress=100,
+                            stage="Done",
+                            result=result,
+                        )
+                    except Exception as file_err:
+                        _job_local.progress_cb = None
+                        failed += 1
+                        app.logger.error(f"[batch:{job_id}:{wav_name}] error: {file_err}")
+                        _update_batch_item(
+                            job_id,
+                            idx,
+                            status="error",
+                            stage="Failed",
+                            error=str(file_err),
+                        )
+
+                    _update_job(
+                        job_id,
+                        completed_count=completed,
+                        failed_count=failed,
+                        progress=min(99, int(file_start + file_span)),
+                    )
 
         final_status = "error" if (completed == 0 and failed > 0) else "done"
         if failed == 0:
@@ -866,7 +1173,7 @@ def _run_batch_job(job_id, entries, model, quality):
 
 @app.route("/jobs", methods=["POST"])
 def create_job():
-    wav_name = (request.form.get("wav_name") or "").strip()
+    wav_name = os.path.basename((request.form.get("wav_name") or "").strip())
     model = request.form.get("model")
     quality = _normalize_quality(request.form.get("quality"))
     wav_file = os.path.join(cfg.TMP_DIR, wav_name)
@@ -919,7 +1226,7 @@ def create_batch_job():
     entries = []
     seen_names = set()
     for raw_name in wav_names:
-        wn = (raw_name or "").strip()
+        wn = os.path.basename((raw_name or "").strip())
         if not wn or wn in seen_names:
             continue
         wav_file = os.path.join(cfg.TMP_DIR, wn)
@@ -1472,55 +1779,65 @@ def _run_whisper_job(job_id, track_name, track_dir, model_name, language):
         if not audio_path:
             raise FileNotFoundError("No audio stem found to transcribe.")
 
-        _update_job(
-            job_id,
-            status="running",
-            step=1,
-            progress=8,
-            stage=f"Loading Whisper ({model_name})...",
-        )
-
-        def on_download(n, total, bar_id, desc):
-            ratio = min(1.0, max(0.0, n / total)) if total else 0.0
-            pct = 8 + int(ratio * 22)
+        if _get_remote_gpu_space():
             _update_job(
                 job_id,
-                step=1,
-                progress=pct,
-                stage=_format_download_stage(f"Whisper {model_name}", n, total),
-            )
-
-        with _sep_exec_lock:
-            whisper_model, was_cached = _get_cached_whisper(
-                model_name, on_load_progress=on_download
-            )
-            _update_job(
-                job_id,
+                status="running",
                 step=2,
-                progress=35,
-                stage=(
-                    f"Transcribing {audio_label} with Whisper ({model_name})..."
-                    if not was_cached
-                    else f"Whisper cached — transcribing {audio_label}..."
-                ),
+                progress=30,
+                stage=f"Transcribing {audio_label} on HF ZeroGPU Whisper ({model_name})...",
+            )
+            result = _transcribe_via_remote_space(audio_path, model_name, language)
+        else:
+            _update_job(
+                job_id,
+                status="running",
+                step=1,
+                progress=8,
+                stage=f"Loading Whisper ({model_name})...",
             )
 
-            transcribe_opts = {
-                "fp16": bool(cfg.cuda),
-                "condition_on_previous_text": False,
-                "no_speech_threshold": 0.6,
-                "logprob_threshold": -1.0,
-                "compression_ratio_threshold": 2.2,
-                "word_timestamps": True,
-                "hallucination_silence_threshold": 2.0,
-                "verbose": False,
-            }
-            if language:
-                transcribe_opts["language"] = language
-                if language == "zh":
-                    transcribe_opts["initial_prompt"] = "以下是歌曲的中文歌词。"
+            def on_download(n, total, bar_id, desc):
+                ratio = min(1.0, max(0.0, n / total)) if total else 0.0
+                pct = 8 + int(ratio * 22)
+                _update_job(
+                    job_id,
+                    step=1,
+                    progress=pct,
+                    stage=_format_download_stage(f"Whisper {model_name}", n, total),
+                )
 
-            result = whisper_model.transcribe(audio_path, **transcribe_opts)
+            with _sep_exec_lock:
+                whisper_model, was_cached = _get_cached_whisper(
+                    model_name, on_load_progress=on_download
+                )
+                _update_job(
+                    job_id,
+                    step=2,
+                    progress=35,
+                    stage=(
+                        f"Transcribing {audio_label} with Whisper ({model_name})..."
+                        if not was_cached
+                        else f"Whisper cached — transcribing {audio_label}..."
+                    ),
+                )
+
+                transcribe_opts = {
+                    "fp16": bool(cfg.cuda),
+                    "condition_on_previous_text": False,
+                    "no_speech_threshold": 0.6,
+                    "logprob_threshold": -1.0,
+                    "compression_ratio_threshold": 2.2,
+                    "word_timestamps": True,
+                    "hallucination_silence_threshold": 2.0,
+                    "verbose": False,
+                }
+                if language:
+                    transcribe_opts["language"] = language
+                    if language == "zh":
+                        transcribe_opts["initial_prompt"] = "以下是歌曲的中文歌词。"
+
+                result = whisper_model.transcribe(audio_path, **transcribe_opts)
 
         _update_job(
             job_id,
@@ -1626,7 +1943,9 @@ def api():
     try:
         audio_file = request.files["file"]
         model = request.form.get("model")
-        noextname, ext = os.path.splitext(audio_file.filename)
+        raw_name = os.path.basename(audio_file.filename or "")
+        noextname, ext = os.path.splitext(raw_name)
+        noextname = noextname.strip() or f"upload_{uuid.uuid4().hex[:8]}"
         ext = ext.lower()
         wav_file = os.path.join(cfg.TMP_DIR, f"{noextname}.wav")
         if not os.path.exists(wav_file) or os.path.getsize(wav_file) == 0:
@@ -1655,9 +1974,12 @@ def api():
         quality = _normalize_quality(request.form.get("quality"))
         dirname = os.path.join(cfg.FILES_DIR, noextname)
         try:
-            with _sep_exec_lock:
-                separator, _ = _get_cached_separator(model, quality, dirname)
-                output_files = separator.separate(wav_file, cfg.OUTPUT_NAMES[model])
+            if _get_remote_gpu_space():
+                output_files = _separate_via_remote_space(wav_file, model, quality, dirname)
+            else:
+                with _sep_exec_lock:
+                    separator, _ = _get_cached_separator(model, quality, dirname)
+                    output_files = separator.separate(wav_file, cfg.OUTPUT_NAMES[model])
         except Exception as e:
             return jsonify({"code": 1, "msg": str(e)})
         status = {
@@ -1670,7 +1992,7 @@ def api():
             "other.wav": "other audio",
         }
         urllist = [
-            f"http://{cfg.web_address}/static/files/{noextname}/{os.path.basename(path)}"
+            f"{request.url_root.rstrip('/')}/static/files/{quote(noextname)}/{quote(os.path.basename(path))}"
             for path in output_files
         ]
 
@@ -1694,15 +2016,26 @@ def checkupdate():
 
 if __name__ == "__main__":
     http_server = None
+    headless = (
+        os.getenv("VOCAL_SEPARATE_NO_BROWSER", "").strip().lower()
+        in {"1", "true", "yes", "on"}
+        or bool(os.getenv("SPACE_ID"))
+    )
     try:
-        threading.Thread(target=tool.checkupdate, daemon=True).start()
+        if not headless:
+            threading.Thread(target=tool.checkupdate, daemon=True).start()
         threading.Thread(target=_preload_models_async, daemon=True).start()
         try:
-            host = cfg.web_address.split(":")
+            host_name, port_str = cfg.web_address.rsplit(":", 1)
+            port_num = int(port_str)
             http_server = WSGIServer(
-                (host[0], int(host[1])), app, handler_class=CustomRequestHandler
+                (host_name, port_num), app, handler_class=CustomRequestHandler
             )
-            threading.Thread(target=tool.openweb, args=(cfg.web_address,), daemon=True).start()
+            print(f"Vocal Separate server listening on http://{host_name}:{port_num}")
+            if not headless:
+                threading.Thread(
+                    target=tool.openweb, args=(cfg.web_address,), daemon=True
+                ).start()
             http_server.serve_forever()
         finally:
             if http_server:

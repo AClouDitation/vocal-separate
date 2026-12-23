@@ -1877,6 +1877,46 @@ kbd {
     gap: 6px;
 }
 
+/* Legal Disclaimer Footer */
+.legal-footer {
+    max-width: 1440px;
+    margin: 4px auto 28px;
+    padding: 0 24px;
+}
+
+.legal-footer-inner {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 18px;
+    color: var(--text-dim);
+    font-size: 11.5px;
+    line-height: 1.55;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.legal-footer-title {
+    color: var(--text-muted);
+    font-weight: 600;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+}
+
+.legal-footer-inner p {
+    margin: 0;
+}
+
+.legal-footer-inner strong {
+    color: var(--text-muted);
+}
+
+.legal-footer-license {
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+}
+
 /* Toast */
 .toast {
     position: fixed;

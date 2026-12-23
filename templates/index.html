@@ -15,13 +15,13 @@
             </svg>
         </div>
         <span>Vocal Separate</span>
-        <span class="version-badge">v{{ version }}</span>
+        <span class="version-badge" id="versionBadge">v{{ version }}</span>
     </div>
     <div class="topbar-right">
         {% if cuda %}
-            <span class="hw-pill cuda"><span class="hw-dot"></span>CUDA GPU &bull; FP16</span>
+            <span class="hw-pill cuda" id="hwPill"><span class="hw-dot"></span>{{ hardware_label or 'CUDA GPU • FP16' }}</span>
         {% else %}
-            <span class="hw-pill cpu"><span class="hw-dot"></span>CPU Mode</span>
+            <span class="hw-pill cpu" id="hwPill"><span class="hw-dot"></span>{{ hardware_label or 'CPU Mode' }}</span>
         {% endif %}
         <button type="button" class="icon-btn" id="themeToggle" title="Toggle light / dark theme" aria-label="Toggle theme">
             <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -383,7 +383,18 @@
     </aside>
 </main>
 
+<footer class="legal-footer" aria-label="Legal Disclaimer">
+    <div class="legal-footer-inner">
+        <div class="legal-footer-title">Disclaimer &amp; Legal Notice</div>
+        <p><strong>Personal &amp; Educational Use Only:</strong> Vocal Separate is provided solely for personal music practice, study, and research. Output quality depends on the source recording and open-source separation/transcription models.</p>
+        <p><strong>User Content &amp; Copyright:</strong> You are solely responsible for all audio, video, or YouTube URLs you upload, import, separate, or transcribe. By using this tool, you represent that you own or hold all necessary rights and permissions to process the content and will comply with all applicable copyright laws and third-party terms of service.</p>
+        <p><strong>No Warranty &amp; Limitation of Liability:</strong> This software is provided &ldquo;AS IS&rdquo; without warranty of any kind, express or implied. Third-party services and models (including Hugging Face Spaces, LRCLIB, Shazam, OpenAI Whisper, and yt-dlp) may change or produce inaccurate outputs. To the maximum extent permitted by law, the authors and operators disclaim all liability for any loss or claim arising from use of this application.</p>
+        <p class="legal-footer-license">Licensed under the MIT + NO CLAUDE License (MITNC-1.0 &middot; LicenseRef-MITNC-1.0) — see <code>LICENSE</code> for details.</p>
+    </div>
+</footer>
+
 <div class="toast" id="toast"></div>
+<script src="/static/js/config.js" defer></script>
 <script src="/static/js/app.js" defer></script>
 </body>
 </html>

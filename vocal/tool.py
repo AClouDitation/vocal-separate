@@ -41,7 +41,8 @@ def runffmpeg(arg):
 def checkupdate():
     try:
         res = requests.get(
-            "https://raw.githubusercontent.com/AClouDitation/vocal-separate/main/version.json"
+            "https://raw.githubusercontent.com/AClouDitation/vocal-separate/main/version.json",
+            timeout=5,
         )
         print(f"{res.status_code=}")
         if res.status_code == 200:

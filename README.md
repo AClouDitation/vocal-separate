@@ -48,6 +48,10 @@ Open **http://127.0.0.1:23332** in your browser.
 
 > Locally present models in `pretrained_models/` preload asynchronously on startup. Any model not yet on disk downloads automatically on its first run.
 
+## Free Cloud Deployment (GitHub Pages + Hugging Face Spaces)
+
+You can deploy the frontend on **GitHub Pages** and run the backend + GPU inference for free on **Hugging Face Spaces** (Docker Free CPU API Space + Gradio ZeroGPU Worker Space). See [deploy/README.md](deploy/README.md) for the complete step-by-step guide.
+
 ## Project Structure
 
 ```text
@@ -104,3 +108,7 @@ print(resp.json())
 - [OpenAI Whisper](https://github.com/openai/whisper)
 - [LRCLIB](https://lrclib.net) & [ShazamIO](https://github.com/shazamio/ShazamIO)
 - [Flask](https://flask.palletsprojects.com/), [gevent](https://www.gevent.org/), and [FFmpeg](https://ffmpeg.org/)
+
+## License
+
+This project is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`) — see the [LICENSE](LICENSE) file for details.

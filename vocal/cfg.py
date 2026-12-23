@@ -1,11 +1,20 @@
 import os
 import sys
 
-web_address = "127.0.0.1:23332"
+_host = os.getenv("VOCAL_SEPARATE_HOST", "127.0.0.1").strip() or "127.0.0.1"
+_port = (
+    os.getenv("VOCAL_SEPARATE_PORT")
+    or os.getenv("PORT")
+    or "23332"
+).strip()
+web_address = f"{_host}:{_port}"
 
 
 ROOT_DIR = os.getcwd()
-MODEL_DIR = os.path.join(ROOT_DIR, "pretrained_models")
+DATA_DIR = os.getenv("VOCAL_SEPARATE_DATA_DIR", "").strip() or ROOT_DIR
+MODEL_DIR = os.getenv("VOCAL_SEPARATE_MODEL_DIR", "").strip() or os.path.join(
+    DATA_DIR, "pretrained_models"
+)
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
 TMP_DIR = os.path.join(STATIC_DIR, "tmp")
 FILES_DIR = os.path.join(STATIC_DIR, "files")
