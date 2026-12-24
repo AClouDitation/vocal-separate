@@ -2224,6 +2224,11 @@
         }
     }
 
+    if (isGradio()) {
+        const ytSec = $("youtubeSection");
+        if (ytSec) ytSec.style.display = "none";
+    }
+
     fetchBackendHealth();
     fetchLibrary();
     fetchModelStatuses();
