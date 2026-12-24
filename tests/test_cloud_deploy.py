@@ -266,16 +266,21 @@ class CloudDeployTests(unittest.TestCase):
             self.assertIn('window.__VOCAL_SEPARATE_BACKEND_MODE__ = "gradio";', cf_cfg)
             self.assertIn('window.__VOCAL_SEPARATE_LRCLIB_BASE__ = "/lrclib";', cf_cfg)
 
-    def test_cloudflare_functions_present_and_restricted(self) -> None:
-        hf_fn = (ROOT / "functions" / "hf" / "[[path]].js").read_text(encoding="utf-8")
-        self.assertIn("ALLOWED_PREFIXES", hf_fn)
-        self.assertIn("/gradio_api/", hf_fn)
-        self.assertIn("text/event-stream", hf_fn)
-        self.assertIn("https://aclouditation-vocal-separate-gpu.hf.space", hf_fn)
+    def test_cloudflare_worker_and_wrangler_config(self) -> None:
+        wrangler = json.loads((ROOT / "wrangler.jsonc").read_text(encoding="utf-8"))
+        self.assertEqual(wrangler["name"], "vocal-separate")
+        self.assertEqual(wrangler["main"], "cloudflare/worker.js")
+        self.assertEqual(wrangler["assets"]["directory"], "./dist")
+        self.assertIn("/hf/*", wrangler["assets"]["run_worker_first"])
+        self.assertIn("/lrclib/*", wrangler["assets"]["run_worker_first"])
 
-        lrc_fn = (ROOT / "functions" / "lrclib" / "[[path]].js").read_text(encoding="utf-8")
-        self.assertIn("https://lrclib.net", lrc_fn)
-        self.assertIn("/api/search", lrc_fn)
+        worker_js = (ROOT / "cloudflare" / "worker.js").read_text(encoding="utf-8")
+        self.assertIn("HF_ALLOWED_PREFIXES", worker_js)
+        self.assertIn("/gradio_api/", worker_js)
+        self.assertIn("text/event-stream", worker_js)
+        self.assertIn("https://aclouditation-vocal-separate-gpu.hf.space", worker_js)
+        self.assertIn("https://lrclib.net", worker_js)
+        self.assertIn("/api/search", worker_js)
 
 
 if __name__ == "__main__":
