@@ -150,7 +150,7 @@ def cleanup_job(job_token: str) -> str:
 
 _LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 _LRCLIB_HEADERS = {
-    "User-Agent": "VocalSeparate/0.0.4 (https://github.com/AClouDitation/vocal-separate)"
+    "User-Agent": "VocalSeparate/1.0.0 (https://github.com/AClouDitation/vocal-separate)"
 }
 
 _WHISPER_HALLUCINATION_RE = re.compile(

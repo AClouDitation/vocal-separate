@@ -226,7 +226,7 @@ class CloudDeployTests(unittest.TestCase):
         self.assertIn("Disclaimer &amp; Legal Notice", html)
 
         # Simulate the GitHub Pages build substitution to guarantee no leftover Jinja tags
-        rendered = html.replace("{{ version }}", "0.0.4")
+        rendered = html.replace("{{ version }}", "1.0.0")
         rendered = re.sub(
             r"\{%\s*if\s+cuda\s*%\}.*?\{%\s*endif\s*%\}",
             '<span class="hw-pill cpu" id="hwPill"><span class="hw-dot"></span>Connecting...</span>',

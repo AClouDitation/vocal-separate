@@ -1,2 +1,2 @@
-VERSION=4
-version_str='0.0.4'
+VERSION = 100
+version_str = "1.0.0"

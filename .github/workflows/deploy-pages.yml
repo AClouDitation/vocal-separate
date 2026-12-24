@@ -52,7 +52,7 @@ jobs:
           # Read version string from vocal/__init__.py
           init_text = Path("vocal/__init__.py").read_text(encoding="utf-8")
           m = re.search(r"version_str\s*=\s*['\"]([^'\"]+)['\"]", init_text)
-          version = m.group(1) if m else "0.0.4"
+          version = m.group(1) if m else "1.0.0"
 
           # Render Jinja template placeholders into clean static HTML
           html = Path("templates/index.html").read_text(encoding="utf-8")
