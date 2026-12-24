@@ -237,6 +237,122 @@
         throw new Error("HF Space stream ended before returning a result.");
     }
 
+    // Browser IndexedDB cache for separated stems in cloud mode (zero server storage/re-downloads)
+    const DB_NAME = "VocalSeparateCacheDB";
+    const DB_VERSION = 1;
+    const STORE_NAME = "tracks";
+    let dbPromise = null;
+
+    function openCacheDb() {
+        if (dbPromise) return dbPromise;
+        dbPromise = new Promise((resolve, reject) => {
+            if (!window.indexedDB) {
+                reject(new Error("IndexedDB is not supported in this browser."));
+                return;
+            }
+            const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(STORE_NAME)) {
+                    db.createObjectStore(STORE_NAME, { keyPath: "name" });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error("Failed to open IndexedDB."));
+        });
+        return dbPromise;
+    }
+
+    async function cacheListTracks() {
+        try {
+            const db = await openCacheDb();
+            return await new Promise((resolve, reject) => {
+                const tx = db.transaction(STORE_NAME, "readonly");
+                const req = tx.objectStore(STORE_NAME).getAll();
+                req.onsuccess = () => {
+                    const items = Array.isArray(req.result) ? req.result : [];
+                    items.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+                    resolve(items);
+                };
+                req.onerror = () => reject(req.error);
+            });
+        } catch {
+            return [];
+        }
+    }
+
+    async function cacheGetTrack(name) {
+        try {
+            const db = await openCacheDb();
+            return await new Promise((resolve, reject) => {
+                const tx = db.transaction(STORE_NAME, "readonly");
+                const req = tx.objectStore(STORE_NAME).get(name);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => reject(req.error);
+            });
+        } catch {
+            return null;
+        }
+    }
+
+    async function cacheDeleteTrack(name) {
+        try {
+            const db = await openCacheDb();
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(STORE_NAME, "readwrite");
+                tx.objectStore(STORE_NAME).delete(name);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error);
+            });
+            try {
+                localStorage.removeItem(`vs_lyrics_${name}`);
+            } catch {
+                // ignore storage errors
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    async function cacheSaveTrack(record) {
+        const db = await openCacheDb();
+        const putOnce = () => new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, "readwrite");
+            tx.objectStore(STORE_NAME).put(record);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed."));
+        });
+
+        try {
+            return await putOnce();
+        } catch (err) {
+            // If browser quota is full, evict oldest cached tracks and retry once
+            if (err && (err.name === "QuotaExceededError" || /quota/i.test(String(err.message || "")))) {
+                const existing = await cacheListTracks();
+                const oldestFirst = [...existing]
+                    .filter((t) => t.name !== record.name)
+                    .sort((a, b) => (a.mtime || 0) - (b.mtime || 0));
+                for (const old of oldestFirst) {
+                    await cacheDeleteTrack(old.name);
+                    try {
+                        return await putOnce();
+                    } catch {
+                        // continue evicting
+                    }
+                }
+            }
+            throw err;
+        }
+    }
+
+    window.VocalSeparateCache = {
+        listTracks: cacheListTracks,
+        getTrack: cacheGetTrack,
+        saveTrack: cacheSaveTrack,
+        deleteTrack: cacheDeleteTrack,
+    };
+
     window.VocalSeparateConfig = {
         getApiBase,
         setApiBase,

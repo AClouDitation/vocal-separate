@@ -1,5 +1,6 @@
 (() => {
     const cfg = window.VocalSeparateConfig || null;
+    const cacheDb = window.VocalSeparateCache || null;
     const isGradio = () => Boolean(cfg && cfg.isGradioMode && cfg.isGradioMode());
     const apiUrl = (path) => (cfg ? cfg.apiUrl(path) : path);
     const downloadUrl = (path, filename) => (cfg ? cfg.downloadUrl(path, filename) : path);
@@ -238,20 +239,24 @@
 
     function sendUploadXhr(file, onProgress) {
         if (isGradio()) {
-            return cfg.gradioUploadFile(file, onProgress).then((fileData) => {
-                const previewUrl = URL.createObjectURL(file);
-                state.gradioUploads[file.name] = {
-                    fileData,
-                    previewUrl,
-                    trackName: stripExt(file.name) || file.name
-                };
-                return {
-                    code: 0,
-                    msg: "Uploaded to HF Space • Ready to separate",
-                    data: file.name,
-                    previewUrl,
-                    fileData
-                };
+            // Zero server traffic until the user actually clicks Start Separation!
+            const prev = state.gradioUploads[file.name];
+            if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
+                URL.revokeObjectURL(prev.previewUrl);
+            }
+            const previewUrl = URL.createObjectURL(file);
+            state.gradioUploads[file.name] = {
+                file,
+                fileData: null,
+                previewUrl,
+                trackName: stripExt(file.name) || file.name
+            };
+            if (onProgress) onProgress(100);
+            return Promise.resolve({
+                code: 0,
+                msg: "Loaded in browser • Will upload when separation starts",
+                data: file.name,
+                previewUrl
             });
         }
         return new Promise((resolve, reject) => {
@@ -738,67 +743,96 @@
         });
     }
 
-    function saveGradioLibrary() {
-        if (!isGradio()) return;
-        try {
-            const serializable = state.tracks.slice(0, 25).map((t) => ({
-                name: t.name,
-                dirname: t.dirname,
-                mtime: t.mtime,
-                stems: (t.stems || []).map((s) => ({
-                    name: s.name,
-                    filename: s.filename,
-                    url: s.url,
-                    fileData: s.fileData || null
-                })),
-                sourceFileData: t.sourceFileData || null,
-                zipUrl: t.zipUrl || null
-            }));
-            sessionStorage.setItem("vs_gradio_library", JSON.stringify(serializable));
-        } catch {
-            // ignore storage quota errors
+    async function upsertGradioTrack(track) {
+        let storedInIdb = false;
+        if (cacheDb) {
+            try {
+                await cacheDb.saveTrack({
+                    name: track.name,
+                    dirname: "Browser Cache (IndexedDB)",
+                    mtime: track.mtime,
+                    stems: track.stems.map((s) => ({
+                        name: s.name,
+                        filename: s.filename,
+                        blob: s.blob || null
+                    }))
+                });
+                storedInIdb = true;
+            } catch {
+                // Fall back to in-memory blob cache if IndexedDB is blocked/full
+            }
         }
-    }
-
-    function upsertGradioTrack(track) {
-        state.tracks = [track, ...state.tracks.filter((t) => t.name !== track.name)];
-        saveGradioLibrary();
+        const entry = {
+            ...track,
+            dirname: storedInIdb ? "Browser Cache (IndexedDB)" : "Browser Memory (Session)"
+        };
+        state.tracks = [entry, ...state.tracks.filter((t) => t.name !== entry.name)];
         renderLibrary();
+        return entry;
     }
 
-    async function runGradioSeparation(uploadKey, model, quality, onHeartbeat) {
+    async function runGradioSeparation(uploadKey, model, quality, onStage) {
         const upload = state.gradioUploads[uploadKey];
-        if (!upload || !upload.fileData) {
-            throw new Error(`Uploaded file "${uploadKey}" is no longer available. Please upload again.`);
+        if (!upload || (!upload.file && !upload.fileData)) {
+            throw new Error(`File "${uploadKey}" is no longer available. Please select it again.`);
         }
-        const [stemsList, zipFileData] = await cfg.gradioCall(
+
+        // Step 1: Upload to HF Space right before GPU separation
+        let fileData = upload.fileData;
+        if (!fileData) {
+            onStage?.("upload", 0);
+            fileData = await cfg.gradioUploadFile(upload.file, (pct) => {
+                onStage?.("upload", pct);
+            });
+            upload.fileData = fileData;
+        }
+
+        // Step 2: Run ZeroGPU stem separation
+        onStage?.("separate", 0);
+        const [stemsList, jobToken] = await cfg.gradioCall(
             "separate_stems",
-            [upload.fileData, model, quality],
-            { onHeartbeat }
+            [fileData, model, quality],
+            { onHeartbeat: () => onStage?.("heartbeat") }
         );
         const fileItems = Array.isArray(stemsList) ? stemsList : [];
         if (!fileItems.length) {
             throw new Error("HF ZeroGPU returned no stem files.");
         }
-        const stems = fileItems.map((f) => {
-            const fname = f.orig_name || (f.path ? f.path.split("/").pop() : "stem.wav");
-            return {
+
+        // Step 3: Download each stem ONCE into browser Blobs + IndexedDB cache
+        const stems = [];
+        for (let i = 0; i < fileItems.length; i++) {
+            const f = fileItems[i];
+            const fname = f.orig_name || (f.path ? f.path.split("/").pop() : `stem_${i + 1}.wav`);
+            const remoteUrl = cfg.resolveGradioFileUrl(f);
+            onStage?.("cache", i + 1, fileItems.length, fname);
+            const resp = await fetch(remoteUrl);
+            if (!resp.ok) {
+                throw new Error(`Failed to fetch separated stem ${fname} (HTTP ${resp.status}).`);
+            }
+            const blob = await resp.blob();
+            stems.push({
                 name: stripExt(fname) || fname,
                 filename: fname,
-                url: cfg.resolveGradioFileUrl(f),
-                fileData: f
-            };
-        });
+                blob,
+                url: ""
+            });
+        }
+
+        // Step 4: Ask HF Space to delete temp job files immediately (fire-and-forget)
+        if (typeof jobToken === "string" && jobToken.startsWith("sep_")) {
+            cfg.gradioCall("cleanup_job", [jobToken]).catch(() => {});
+        }
+        upload.fileData = null;
+
         const track = {
             name: upload.trackName || stripExt(uploadKey) || uploadKey,
-            dirname: "HF ZeroGPU (Cloud)",
+            dirname: "Browser Cache (IndexedDB)",
             mtime: Math.floor(Date.now() / 1000),
             stems,
-            sourceFileData: upload.fileData,
-            zipUrl: zipFileData ? cfg.resolveGradioFileUrl(zipFileData) : null
+            sourceFile: upload.file || null
         };
-        upsertGradioTrack(track);
-        return track;
+        return await upsertGradioTrack(track);
     }
 
     // Separation Request (Single or Batch Async Job with Live Progress)
@@ -869,20 +903,30 @@
                                 item.wavName,
                                 state.selectedModel,
                                 state.quality,
-                                () => {
-                                    item.progress = Math.min(92, item.progress + 6);
+                                (phase, a, b) => {
+                                    if (phase === "upload") {
+                                        item.progress = Math.max(5, Math.round(a * 0.25));
+                                        item.stage = `Uploading ${a}%`;
+                                    } else if (phase === "separate") {
+                                        item.progress = 30;
+                                        item.stage = "HF ZeroGPU...";
+                                    } else if (phase === "heartbeat") {
+                                        item.progress = Math.min(82, item.progress + 5);
+                                    } else if (phase === "cache") {
+                                        item.progress = 85 + Math.round((a / Math.max(1, b)) * 13);
+                                        item.stage = `Caching ${a}/${b}...`;
+                                    }
                                     renderBatchQueue();
                                 }
                             );
                             item.status = "done";
                             item.progress = 100;
-                            item.stage = "Done";
+                            item.stage = "Cached";
                             item.result = {
                                 track_name: track.name,
                                 dirname: track.dirname,
                                 stems: track.stems,
-                                sourceFileData: track.sourceFileData,
-                                zipUrl: track.zipUrl
+                                sourceFile: track.sourceFile || null
                             };
                             ok++;
                             if (ok === 1 && !state.isPlaying) {
@@ -898,7 +942,7 @@
                     }
                     const elapsed = Math.floor((Date.now() - startTs) / 1000);
                     lastJobState = {
-                        stage: fail > 0 ? `Batch complete (${ok} succeeded, ${fail} failed)` : `Batch complete (${ok}/${total} separated)`,
+                        stage: fail > 0 ? `Batch complete (${ok} succeeded, ${fail} failed)` : `Batch complete (${ok}/${total} cached in browser)`,
                         progress: 100,
                         step: 3,
                         status: ok === 0 && fail > 0 ? "error" : "done"
@@ -906,22 +950,23 @@
                     syncDisplay();
                     const msg = fail > 0
                         ? `Batch finished in ${formatTime(elapsed)}: ${ok} succeeded, ${fail} failed.`
-                        : `Batch complete: separated ${ok} file${ok === 1 ? "" : "s"} in ${formatTime(elapsed)}.`;
+                        : `Batch complete: separated & cached ${ok} file${ok === 1 ? "" : "s"} in browser (${formatTime(elapsed)}).`;
                     $("processStatus").textContent = msg;
                     showAlert(msg, fail > 0 ? "error" : "success");
                 } else {
                     lastJobState = {
-                        stage: `Sending audio to HF ZeroGPU (${state.selectedModel})...`,
-                        progress: 14,
+                        stage: "Uploading audio to HF Space...",
+                        progress: 4,
                         step: 1,
                         status: "running"
                     };
                     syncDisplay();
+                    let inSeparatePhase = false;
                     const progressTick = setInterval(() => {
-                        if (lastJobState.status === "running") {
+                        if (inSeparatePhase && lastJobState.status === "running") {
                             lastJobState = {
                                 stage: `Separating stems on HF ZeroGPU (${state.selectedModel}, ${state.quality})...`,
-                                progress: Math.min(92, lastJobState.progress + 3),
+                                progress: Math.min(82, lastJobState.progress + 3),
                                 step: 2,
                                 status: "running"
                             };
@@ -931,18 +976,49 @@
                         const track = await runGradioSeparation(
                             state.uploadedWav,
                             state.selectedModel,
-                            state.quality
+                            state.quality,
+                            (phase, a, b, fname) => {
+                                if (phase === "upload") {
+                                    inSeparatePhase = false;
+                                    lastJobState = {
+                                        stage: `Uploading audio to HF Space (${a}%)...`,
+                                        progress: Math.max(4, Math.round(4 + a * 0.14)),
+                                        step: 1,
+                                        status: "running"
+                                    };
+                                    syncDisplay();
+                                } else if (phase === "separate") {
+                                    inSeparatePhase = true;
+                                    lastJobState = {
+                                        stage: `Separating stems on HF ZeroGPU (${state.selectedModel}, ${state.quality})...`,
+                                        progress: 22,
+                                        step: 2,
+                                        status: "running"
+                                    };
+                                    syncDisplay();
+                                } else if (phase === "cache") {
+                                    inSeparatePhase = false;
+                                    const pct = 84 + Math.round((a / Math.max(1, b)) * 14);
+                                    lastJobState = {
+                                        stage: `Caching stems in browser (${a}/${b}: ${fname})...`,
+                                        progress: pct,
+                                        step: 3,
+                                        status: "running"
+                                    };
+                                    syncDisplay();
+                                }
+                            }
                         );
                         const elapsed = Math.floor((Date.now() - startTs) / 1000);
                         lastJobState = {
-                            stage: "Separation complete",
+                            stage: "Cached locally in browser",
                             progress: 100,
                             step: 3,
                             status: "done"
                         };
                         syncDisplay();
-                        $("processStatus").textContent = `Completed in ${formatTime(elapsed)}`;
-                        showAlert(`Separated "${track.name}" into ${track.stems.length} stems.`, "success");
+                        $("processStatus").textContent = `Completed in ${formatTime(elapsed)} • Cached in browser`;
+                        showAlert(`Separated "${track.name}" into ${track.stems.length} stems and saved to browser cache.`, "success");
                         loadTrackIntoMixer(track);
                     } finally {
                         clearInterval(progressTick);
@@ -1082,12 +1158,7 @@
     // Library
     async function fetchLibrary() {
         if (isGradio()) {
-            try {
-                const raw = sessionStorage.getItem("vs_gradio_library");
-                state.tracks = raw ? JSON.parse(raw) : [];
-            } catch {
-                state.tracks = [];
-            }
+            state.tracks = cacheDb ? await cacheDb.listTracks() : [];
             const copyBtn = $("copyPathBtn");
             if (copyBtn) copyBtn.style.display = "none";
             renderLibrary();
@@ -1114,24 +1185,53 @@
         $("libraryCount").textContent = String(state.tracks.length);
 
         if (!filtered.length) {
-            $("libraryList").innerHTML = `<div class="library-empty">${q ? "No matching tracks" : "No separated tracks yet"}</div>`;
+            const emptyMsg = q
+                ? "No matching tracks"
+                : (isGradio() ? "No tracks cached in browser yet" : "No separated tracks yet");
+            $("libraryList").innerHTML = `<div class="library-empty">${emptyMsg}</div>`;
             return;
         }
 
         const activeName = state.activeTrack?.name;
-        $("libraryList").innerHTML = filtered.map((t) => `
-            <button type="button" class="library-item ${t.name === activeName ? "active" : ""}" data-track="${escapeHtml(t.name)}">
-                <div class="library-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</div>
-                <div class="library-meta">
-                    <span class="stem-count-pill">${t.stems.length} stems</span>
-                    <span>${formatDate(t.mtime)}</span>
+        const cloudMode = isGradio();
+        $("libraryList").innerHTML = filtered.map((t) => {
+            const itemBtn = `
+                <button type="button" class="library-item ${t.name === activeName ? "active" : ""}" data-track="${escapeHtml(t.name)}">
+                    <div class="library-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</div>
+                    <div class="library-meta">
+                        <span class="stem-count-pill">${t.stems.length} stems</span>
+                        <span>${formatDate(t.mtime)}</span>
+                    </div>
+                </button>
+            `;
+            if (!cloudMode) return itemBtn;
+            return `
+                <div class="library-item-wrap">
+                    ${itemBtn}
+                    <button type="button" class="library-del-btn" data-del-track="${escapeHtml(t.name)}" title="Remove from browser cache" aria-label="Remove ${escapeHtml(t.name)} from cache">&times;</button>
                 </div>
-            </button>
-        `).join("");
+            `;
+        }).join("");
     }
 
     $("librarySearch").addEventListener("input", renderLibrary);
-    $("libraryList").addEventListener("click", (e) => {
+    $("libraryList").addEventListener("click", async (e) => {
+        const delBtn = e.target.closest("[data-del-track]");
+        if (delBtn && isGradio()) {
+            const name = delBtn.dataset.delTrack;
+            if (cacheDb) await cacheDb.deleteTrack(name);
+            state.tracks = state.tracks.filter((t) => t.name !== name);
+            if (state.activeTrack?.name === name) {
+                cleanupAudio();
+                state.activeTrack = null;
+                $("mixerActive").classList.remove("show");
+                $("presetBar").classList.remove("show");
+                $("mixerEmpty").style.display = "";
+            }
+            renderLibrary();
+            showToast(`Removed "${name}" from browser cache`);
+            return;
+        }
         const item = e.target.closest(".library-item");
         if (!item) return;
         const track = state.tracks.find((t) => t.name === item.dataset.track);
@@ -1149,6 +1249,9 @@
             s.audio.pause();
             s.audio.removeAttribute("src");
             s.audio.load();
+            if (s._isObjectUrl && s.url) {
+                URL.revokeObjectURL(s.url);
+            }
         });
         state.stems = [];
         state.duration = 0;
@@ -1171,7 +1274,13 @@
         state.stems = sorted.map((s) => {
             const audio = new Audio();
             audio.preload = "auto";
-            audio.src = apiUrl(s.url);
+            let resolvedUrl = apiUrl(s.url);
+            let isObjUrl = false;
+            if (s.blob instanceof Blob) {
+                resolvedUrl = URL.createObjectURL(s.blob);
+                isObjUrl = true;
+            }
+            audio.src = resolvedUrl;
             audio.addEventListener("loadedmetadata", () => {
                 if (Number.isFinite(audio.duration) && audio.duration > state.duration) {
                     state.duration = audio.duration;
@@ -1181,6 +1290,8 @@
             });
             return {
                 ...s,
+                url: resolvedUrl,
+                _isObjectUrl: isObjUrl,
                 audio,
                 volume: 1,
                 muted: false,
@@ -1307,7 +1418,7 @@
 
     $("stemsList").addEventListener("click", (e) => {
         const dl = e.target.closest(".dl-btn");
-        if (dl && isGradio()) {
+        if (dl && isGradio() && !dl.href.startsWith("blob:")) {
             e.preventDefault();
             triggerBlobDownload(dl.href, dl.getAttribute("download") || "stem.wav");
             return;
@@ -1641,6 +1752,41 @@
         }
     }
 
+    async function queryLrclibDirect(query, duration) {
+        const params = new URLSearchParams({ q: query });
+        const resp = await fetch(`https://lrclib.net/api/search?${params.toString()}`);
+        if (!resp.ok) throw new Error(`LRCLIB HTTP ${resp.status}`);
+        const rawItems = await resp.json();
+        if (!Array.isArray(rawItems)) return [];
+        const durNum = duration != null && Number.isFinite(Number(duration)) ? Number(duration) : null;
+        const candidates = [];
+        for (const item of rawItems) {
+            const synced = (item.syncedLyrics || "").trim() || null;
+            const plain = (item.plainLyrics || "").trim() || null;
+            if (!synced && !plain) continue;
+            const itemDur = item.duration ?? null;
+            const durDiff = (durNum !== null && itemDur !== null)
+                ? Math.abs(Number(itemDur) - durNum)
+                : 999.0;
+            candidates.push({
+                id: item.id,
+                trackName: item.trackName || "",
+                artistName: item.artistName || "",
+                albumName: item.albumName || "",
+                duration: itemDur,
+                syncedLyrics: synced,
+                plainLyrics: plain,
+                source: "LRCLIB",
+                _s0: synced ? 0 : 1,
+                _s1: durDiff <= 5 ? 0 : (durDiff <= 15 ? 1 : 2),
+                _s2: durDiff
+            });
+        }
+        candidates.sort((a, b) => (a._s0 - b._s0) || (a._s1 - b._s1) || (a._s2 - b._s2));
+        candidates.forEach((c) => { delete c._s0; delete c._s1; delete c._s2; });
+        return candidates;
+    }
+
     async function searchLyricsOnline(query, duration, autoPick = false, token = state.lyricsReqToken) {
         const q = (query || "").trim();
         if (!q) return;
@@ -1650,8 +1796,9 @@
         try {
             let res;
             if (isGradio()) {
-                const [jsonStr] = await cfg.gradioCall("search_lyrics", [q, duration ? String(duration) : ""]);
-                res = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+                // Query LRCLIB directly from browser (zero HF Space load!)
+                const results = await queryLrclibDirect(q, duration);
+                res = { code: 0, results };
             } else {
                 const params = new URLSearchParams({ q });
                 if (duration) params.set("duration", String(duration));
@@ -1762,12 +1909,26 @@
         try {
             let res;
             if (isGradio()) {
-                const fpFile = state.activeTrack?.sourceFileData || state.activeTrack?.stems?.[0]?.fileData;
-                if (!fpFile) {
-                    throw new Error("Original audio file is not available in this session for fingerprinting.");
+                let fpBlobOrFile = state.activeTrack?.sourceFile || null;
+                let fpName = fpBlobOrFile?.name || `${trackName}.wav`;
+                if (!fpBlobOrFile) {
+                    const preferred = state.stems.find((s) => s.name.toLowerCase() === "accompaniment")
+                        || state.stems.find((s) => s.name.toLowerCase() === "vocals")
+                        || state.stems[0];
+                    if (preferred?.blob instanceof Blob) {
+                        fpBlobOrFile = new File([preferred.blob], preferred.filename || "audio.wav", { type: "audio/wav" });
+                        fpName = fpBlobOrFile.name;
+                    }
                 }
+                if (!fpBlobOrFile) {
+                    throw new Error("No cached audio available for fingerprinting.");
+                }
+                setLyricsBusy(true, `Uploading ${fpName} for Shazam fingerprint...`, 18);
+                const fpFileData = await cfg.gradioUploadFile(fpBlobOrFile);
+                if (token !== state.lyricsReqToken) return;
+                setLyricsBusy(true, "Fingerprinting audio via Shazam...", 55);
                 const [jsonStr] = await cfg.gradioCall("fingerprint_lyrics", [
-                    fpFile,
+                    fpFileData,
                     state.duration ? String(state.duration) : ""
                 ]);
                 res = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
@@ -1823,13 +1984,25 @@
         setLyricsBusy(true, `Starting Whisper (${model})...`, 5);
         try {
             if (isGradio()) {
-                const vocalStem = state.activeTrack?.stems?.find((s) => s.name.toLowerCase() === "vocals");
-                const targetFile = vocalStem?.fileData || state.activeTrack?.sourceFileData || state.activeTrack?.stems?.[0]?.fileData;
-                if (!targetFile) {
-                    throw new Error("No vocal stem available in this session for Whisper transcription.");
+                const vocalStem = state.stems.find((s) => s.name.toLowerCase() === "vocals") || state.stems[0];
+                let whisperFile = null;
+                if (vocalStem?.blob instanceof Blob) {
+                    whisperFile = new File([vocalStem.blob], vocalStem.filename || "vocals.wav", { type: "audio/wav" });
+                } else if (state.activeTrack?.sourceFile) {
+                    whisperFile = state.activeTrack.sourceFile;
                 }
+                if (!whisperFile) {
+                    throw new Error("No cached vocal stem available for Whisper transcription.");
+                }
+                setLyricsBusy(true, `Uploading ${whisperFile.name} to HF ZeroGPU...`, 10);
+                const targetFile = await cfg.gradioUploadFile(whisperFile, (pct) => {
+                    if (token === state.lyricsReqToken) {
+                        setLyricsBusy(true, `Uploading ${whisperFile.name} (${pct}%)...`, Math.max(10, Math.round(10 + pct * 0.12)));
+                    }
+                });
+                if (token !== state.lyricsReqToken) return;
                 const startMs = Date.now();
-                let pct = 20;
+                let pct = 24;
                 const tick = setInterval(() => {
                     if (token !== state.lyricsReqToken) return;
                     pct = Math.min(92, pct + 4);

@@ -1877,6 +1877,39 @@ kbd {
     gap: 6px;
 }
 
+/* Cloud Browser Cache Library Delete Button */
+.library-item-wrap {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+}
+
+.library-item-wrap .library-item {
+    flex: 1;
+    min-width: 0;
+}
+
+.library-del-btn {
+    flex-shrink: 0;
+    width: 28px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.library-del-btn:hover {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.35);
+    color: var(--danger);
+}
+
 /* Legal Disclaimer Footer */
 .legal-footer {
     max-width: 1440px;

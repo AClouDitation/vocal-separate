@@ -20,13 +20,15 @@ Lightweight CPU endpoints (zero GPU quota used):
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-import zipfile
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -63,6 +65,88 @@ WHISPER_MODELS = ("turbo", "medium", "small", "base", "tiny", "large-v3")
 MODEL_DIR = Path(os.environ.get("VOCAL_SEPARATE_MODEL_DIR", "/tmp/vocal_separate_models"))
 WHISPER_DIR = MODEL_DIR / "whisper"
 OUTPUT_ROOT = Path(os.environ.get("VOCAL_SEPARATE_OUTPUT_DIR", "/tmp/vocal_separate_outputs"))
+_JOB_TOKEN_RE = re.compile(r"^(?:sep|yt)_[A-Za-z0-9_-]{4,64}$")
+_OUTPUT_TTL_SEC = int(os.environ.get("VOCAL_SEPARATE_OUTPUT_TTL_SEC", "600"))
+_OUTPUT_MAX_BYTES = int(os.environ.get("VOCAL_SEPARATE_OUTPUT_MAX_MB", "1500")) * 1024 * 1024
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for entry in path.rglob("*"):
+            if entry.is_file():
+                total += entry.stat().st_size
+    except OSError:
+        pass
+    return total
+
+
+def _cleanup_old_outputs(
+    max_age_sec: int = _OUTPUT_TTL_SEC,
+    max_total_bytes: int = _OUTPUT_MAX_BYTES,
+) -> None:
+    """Prune expired temporary stem/upload folders to keep Space disk usage minimal."""
+    now = time.time()
+    if OUTPUT_ROOT.is_dir():
+        entries: list[tuple[float, int, Path]] = []
+        for child in OUTPUT_ROOT.iterdir():
+            if not child.is_dir():
+                continue
+            try:
+                mtime = child.stat().st_mtime
+            except OSError:
+                continue
+            if now - mtime > max_age_sec:
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                entries.append((mtime, _dir_size_bytes(child), child))
+
+        total_bytes = sum(sz for _, sz, _ in entries)
+        if total_bytes > max_total_bytes:
+            entries.sort(key=lambda x: x[0])  # oldest first
+            for _, sz, child in entries:
+                if total_bytes <= max_total_bytes:
+                    break
+                shutil.rmtree(child, ignore_errors=True)
+                total_bytes -= sz
+
+    # Also prune stale Gradio upload cache entries (>20 min old)
+    gradio_tmp = Path(os.environ.get("GRADIO_TEMP_DIR", "/tmp/gradio"))
+    if gradio_tmp.is_dir():
+        for child in gradio_tmp.iterdir():
+            try:
+                if now - child.stat().st_mtime > max(1200, max_age_sec * 2):
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _start_cleanup_daemon() -> None:
+    def _loop() -> None:
+        while True:
+            time.sleep(300)
+            try:
+                _cleanup_old_outputs()
+            except Exception:
+                pass
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
+def cleanup_job(job_token: str) -> str:
+    """Delete a temporary separation directory once the browser has cached the stems (CPU)."""
+    token = (job_token or "").strip()
+    if not _JOB_TOKEN_RE.match(token):
+        return json.dumps({"code": 1, "msg": "Invalid job token"})
+    target = (OUTPUT_ROOT / token).resolve()
+    root = OUTPUT_ROOT.resolve()
+    if target.parent != root or not target.is_dir():
+        return json.dumps({"code": 0, "deleted": False})
+    shutil.rmtree(target, ignore_errors=True)
+    return json.dumps({"code": 0, "deleted": True})
 
 _LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 _LRCLIB_HEADERS = {
@@ -254,6 +338,7 @@ def separate_stems(
     import torch
     from audio_separator.separator import Separator
 
+    _cleanup_old_outputs()
     mkey = _resolve_model_key(model_key)
     qmode = _normalize_quality(quality)
     model_filename = MODEL_MAP[mkey]
@@ -261,45 +346,62 @@ def separate_stems(
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     out_dir = Path(tempfile.mkdtemp(prefix="sep_", dir=str(OUTPUT_ROOT)))
+    job_token = out_dir.name
 
     prepared_input = _ensure_wav_input(audio_path, out_dir)
     use_cuda = torch.cuda.is_available()
-    separator = Separator(
-        output_dir=str(out_dir),
-        model_file_dir=str(MODEL_DIR),
-        output_format="WAV",
-        use_autocast=use_cuda,
-        use_soundfile=True,
-    )
-    separator.load_model(model_filename=model_filename)
+    separator = None
+    try:
+        separator = Separator(
+            output_dir=str(out_dir),
+            model_file_dir=str(MODEL_DIR),
+            output_format="WAV",
+            use_autocast=use_cuda,
+            use_soundfile=True,
+        )
+        separator.load_model(model_filename=model_filename)
 
-    inst = getattr(separator, "model_instance", None)
-    if inst is not None:
-        inst.output_dir = str(out_dir)
-        if hasattr(inst, "shifts"):
-            inst.shifts = 1 if qmode == "fast" else 2
-        elif hasattr(inst, "is_roformer"):
-            inst.overlap = 2 if qmode == "fast" else 4
+        inst = getattr(separator, "model_instance", None)
+        if inst is not None:
+            inst.output_dir = str(out_dir)
+            if hasattr(inst, "shifts"):
+                inst.shifts = 1 if qmode == "fast" else 2
+            elif hasattr(inst, "is_roformer"):
+                inst.overlap = 2 if qmode == "fast" else 4
 
-    outputs = separator.separate(prepared_input, OUTPUT_NAMES[mkey])
+        outputs = separator.separate(prepared_input, OUTPUT_NAMES[mkey])
+    finally:
+        # Remove temporary converted input WAV and release GPU/CPU memory immediately
+        converted_wav = out_dir / "input_converted.wav"
+        if converted_wav.is_file():
+            try:
+                converted_wav.unlink()
+            except OSError:
+                pass
+        if separator is not None:
+            del separator
+        gc.collect()
+        if use_cuda:
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+
     if not outputs:
+        shutil.rmtree(out_dir, ignore_errors=True)
         raise gr.Error(f"Model {model_filename} produced no output files.")
 
     resolved = [Path(p) if Path(p).is_absolute() else (out_dir / p) for p in outputs]
     existing = sorted((p for p in resolved if p.exists()), key=_stem_sort_key)
     if not existing:
+        shutil.rmtree(out_dir, ignore_errors=True)
         raise gr.Error(f"Separated stem files were not found: {outputs}")
-
-    zip_path = out_dir / f"stems_{mkey}.zip"
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
-        for stem_path in existing:
-            zf.write(stem_path, arcname=stem_path.name)
 
     vocals_file = next((p for p in existing if "vocal" in p.name.lower()), existing[0])
     other_file = next((p for p in existing if p != vocals_file), None)
     return (
         [str(p) for p in existing],
-        str(zip_path),
+        job_token,
         str(vocals_file) if vocals_file else None,
         str(other_file) if other_file else None,
     )
@@ -325,28 +427,39 @@ def transcribe_whisper(
     lang = (language or "").strip().lower()
     use_cuda = torch.cuda.is_available()
     WHISPER_DIR.mkdir(parents=True, exist_ok=True)
-    model = whisper.load_model(
-        mname,
-        device="cuda" if use_cuda else "cpu",
-        download_root=str(WHISPER_DIR),
-    )
+    model = None
+    try:
+        model = whisper.load_model(
+            mname,
+            device="cuda" if use_cuda else "cpu",
+            download_root=str(WHISPER_DIR),
+        )
 
-    opts: dict[str, object] = {
-        "fp16": use_cuda,
-        "condition_on_previous_text": False,
-        "no_speech_threshold": 0.6,
-        "logprob_threshold": -1.0,
-        "compression_ratio_threshold": 2.2,
-        "word_timestamps": True,
-        "hallucination_silence_threshold": 2.0,
-        "verbose": False,
-    }
-    if lang:
-        opts["language"] = lang
-        if lang == "zh":
-            opts["initial_prompt"] = "以下是歌曲的中文歌词。"
+        opts: dict[str, object] = {
+            "fp16": use_cuda,
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+            "logprob_threshold": -1.0,
+            "compression_ratio_threshold": 2.2,
+            "word_timestamps": True,
+            "hallucination_silence_threshold": 2.0,
+            "verbose": False,
+        }
+        if lang:
+            opts["language"] = lang
+            if lang == "zh":
+                opts["initial_prompt"] = "以下是歌曲的中文歌词。"
 
-    result = model.transcribe(audio_path, **opts)
+        result = model.transcribe(audio_path, **opts)
+    finally:
+        if model is not None:
+            del model
+        gc.collect()
+        if use_cuda:
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
     mono, sr = _load_mono_for_rms(audio_path)
 
     segments = []
@@ -613,7 +726,7 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
                 sep_btn = gr.Button("Separate Stems", variant="primary")
         with gr.Row():
             sep_stems = gr.Files(label="Separated Stems (WAV)")
-            sep_zip = gr.File(label="All Stems Archive (ZIP)")
+            sep_job_token = gr.Textbox(label="Temp Job Token", visible=False)
         with gr.Row():
             sep_vocals = gr.Audio(label="Vocals Preview (WAV)", type="filepath")
             sep_other = gr.Audio(label="Accompaniment / Second Stem (WAV)", type="filepath")
@@ -621,7 +734,7 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
         sep_btn.click(
             fn=separate_stems,
             inputs=[sep_in, sep_model, sep_quality],
-            outputs=[sep_stems, sep_zip, sep_vocals, sep_other],
+            outputs=[sep_stems, sep_job_token, sep_vocals, sep_other],
             api_name="separate_stems",
         )
 
@@ -686,6 +799,17 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
             api_name="fingerprint_lyrics",
         )
 
+        # Hidden cleanup hook called by the browser once stems are saved to IndexedDB
+        cleanup_in = gr.Textbox(visible=False)
+        cleanup_out = gr.Textbox(visible=False)
+        cleanup_btn = gr.Button("Cleanup Temp Job", visible=False)
+        cleanup_btn.click(
+            fn=cleanup_job,
+            inputs=[cleanup_in],
+            outputs=[cleanup_out],
+            api_name="cleanup_job",
+        )
+
     gr.Markdown(
         "---\n"
         "**Disclaimer:** For personal study, music practice, and research only. "
@@ -696,4 +820,5 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
 
 
 if __name__ == "__main__":
+    _start_cleanup_daemon()
     demo.queue(max_size=16).launch(ssr_mode=False)
