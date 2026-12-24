@@ -1,6 +1,9 @@
 # Vocal Separate
 
-A local web application for AI-powered music source separation, synchronized multi-stem mixing, and karaoke lyrics playback.
+> **Try Online (Free GPU):** **[https://aclouditation.github.io/vocal-separate/](https://aclouditation.github.io/vocal-separate/)**
+> Powered by Hugging Face ZeroGPU (`BS-RoFormer`, `HTDemucs`, `Whisper`) with in-browser IndexedDB stem caching — no installation required.
+
+A web application for AI-powered music source separation, synchronized multi-stem mixing, and karaoke lyrics playback — runnable online or locally with CUDA acceleration.
 
 ## Features
 
@@ -48,9 +51,9 @@ Open **http://127.0.0.1:23332** in your browser.
 
 > Locally present models in `pretrained_models/` preload asynchronously on startup. Any model not yet on disk downloads automatically on its first run.
 
-## Free Cloud Deployment (GitHub Pages + Hugging Face Spaces)
+## Free Cloud Deployment (GitHub Pages + Hugging Face ZeroGPU)
 
-You can deploy the frontend on **GitHub Pages** and run the backend + GPU inference for free on **Hugging Face Spaces** (Docker Free CPU API Space + Gradio ZeroGPU Worker Space). See [deploy/README.md](deploy/README.md) for the complete step-by-step guide.
+The online version at **[aclouditation.github.io/vocal-separate](https://aclouditation.github.io/vocal-separate/)** connects directly from **GitHub Pages** to a single free **Hugging Face ZeroGPU Gradio Space** ([aclouditation/vocal-separate-gpu](https://huggingface.co/spaces/aclouditation/vocal-separate-gpu)), caching separated stems in browser IndexedDB and querying LRCLIB directly from the browser. See [deploy/README.md](deploy/README.md) for the complete deployment guide.
 
 ## Project Structure
 
