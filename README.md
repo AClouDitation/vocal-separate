@@ -3,6 +3,8 @@
 > **Try Online (Free GPU):** **[https://aclouditation.github.io/vocal-separate/](https://aclouditation.github.io/vocal-separate/)**
 > Powered by Hugging Face ZeroGPU (`BS-RoFormer`, `HTDemucs`, `Whisper`) with in-browser IndexedDB stem caching — no installation required.
 
+[![Vocal Separate Web UI](images/screenshot.png)](https://aclouditation.github.io/vocal-separate/)
+
 A web application for AI-powered music source separation, synchronized multi-stem mixing, and karaoke lyrics playback — runnable online or locally with CUDA acceleration.
 
 ## Features
