@@ -31,7 +31,7 @@
     </div>
 </header>
 
-<main class="app-shell">
+<main class="app-shell" id="appShell">
     <div class="main-col">
         <div id="alertBanner" class="alert" role="alert">
             <span id="alertText"></span>
@@ -232,7 +232,7 @@
                     <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
                 </svg>
                 <p>No track loaded</p>
-                <span>Separate a new file above or pick any track from your Library</span>
+                <span id="mixerEmptySub">Separate a new file above or pick any track from your Library</span>
             </div>
 
             <div class="mixer-active" id="mixerActive">
@@ -363,7 +363,7 @@
     </div>
 
     <!-- Separated Library Sidebar -->
-    <aside class="card sidebar">
+    <aside class="card sidebar" id="librarySidebar">
         <div class="card-header">
             <div class="card-title">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -385,7 +385,7 @@
     </aside>
 </main>
 
-<footer class="legal-footer" aria-label="Legal Disclaimer">
+<footer class="legal-footer" id="legalFooter" aria-label="Legal Disclaimer">
     <div class="legal-footer-inner">
         <div class="legal-footer-title">Disclaimer &amp; Legal Notice</div>
         <p><strong>Personal &amp; Educational Use Only:</strong> Vocal Separate is provided solely for personal music practice, study, and research. Output quality depends on the source recording and open-source separation/transcription models.</p>

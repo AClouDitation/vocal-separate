@@ -1877,6 +1877,16 @@ kbd {
     gap: 6px;
 }
 
+/* Single-column Cloud Layout (Library hidden) */
+.app-shell.no-sidebar {
+    grid-template-columns: 1fr;
+    max-width: 1020px;
+}
+
+.legal-footer.no-sidebar {
+    max-width: 1020px;
+}
+
 /* Cloud Browser Cache Library Delete Button */
 .library-item-wrap {
     display: flex;

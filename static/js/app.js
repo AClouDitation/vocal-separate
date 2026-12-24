@@ -747,6 +747,14 @@
         let storedInIdb = false;
         if (cacheDb) {
             try {
+                // Keep at most 3 recent tracks in IndexedDB since Library sidebar is hidden in cloud mode
+                const existing = await cacheDb.listTracks();
+                const stale = existing
+                    .filter((t) => t.name !== track.name)
+                    .slice(2);
+                for (const old of stale) {
+                    await cacheDb.deleteTrack(old.name);
+                }
                 await cacheDb.saveTrack({
                     name: track.name,
                     dirname: "Browser Cache (IndexedDB)",
@@ -2400,6 +2408,14 @@
     if (isGradio()) {
         const ytSec = $("youtubeSection");
         if (ytSec) ytSec.style.display = "none";
+        const libSide = $("librarySidebar");
+        if (libSide) libSide.style.display = "none";
+        const shell = $("appShell");
+        if (shell) shell.classList.add("no-sidebar");
+        const footer = $("legalFooter");
+        if (footer) footer.classList.add("no-sidebar");
+        const emptySub = $("mixerEmptySub");
+        if (emptySub) emptySub.textContent = "Separate an audio or video file above to load its stems here";
     }
 
     fetchBackendHealth();
