@@ -592,26 +592,51 @@ def _separate_via_remote_space(wav_file, model, quality, dirname):
         api_name="/separate_stems",
     )
 
-    zip_path = result[0] if isinstance(result, (list, tuple)) else result
-    if isinstance(zip_path, dict):
-        zip_path = zip_path.get("path") or zip_path.get("name") or ""
-    if not zip_path or not os.path.isfile(zip_path):
-        raise RuntimeError(f"Remote ZeroGPU Space returned invalid archive path: {result!r}")
-
     os.makedirs(dirname, exist_ok=True)
     output_files = []
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for member in zf.namelist():
-            fname = os.path.basename(member)
-            if not fname or not fname.lower().endswith(".wav"):
-                continue
-            dest = os.path.join(dirname, fname)
-            with zf.open(member, "r") as src, open(dest, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-            output_files.append(dest)
+
+    def _extract_path(item):
+        if isinstance(item, dict):
+            return item.get("path") or item.get("name") or ""
+        return item if isinstance(item, str) else ""
+
+    # Support either a direct list of WAV paths (result[0]) or a ZIP archive path
+    first = result[0] if isinstance(result, (list, tuple)) and result else result
+    if isinstance(first, list):
+        for item in first:
+            src_path = _extract_path(item)
+            if src_path and os.path.isfile(src_path) and src_path.lower().endswith(".wav"):
+                dest = os.path.join(dirname, os.path.basename(src_path))
+                shutil.copy2(src_path, dest)
+                output_files.append(dest)
+    else:
+        candidates = (
+            [result[1], result[0]]
+            if isinstance(result, (list, tuple)) and len(result) > 1
+            else [first]
+        )
+        zip_path = ""
+        for cand in candidates:
+            p = _extract_path(cand)
+            if p and os.path.isfile(p) and p.lower().endswith(".zip"):
+                zip_path = p
+                break
+        if not zip_path:
+            raise RuntimeError(
+                f"Remote ZeroGPU Space returned invalid stem output: {result!r}"
+            )
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for member in zf.namelist():
+                fname = os.path.basename(member)
+                if not fname or not fname.lower().endswith(".wav"):
+                    continue
+                dest = os.path.join(dirname, fname)
+                with zf.open(member, "r") as src, open(dest, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                output_files.append(dest)
 
     if not output_files:
-        raise RuntimeError("Remote ZeroGPU Space returned an archive with no WAV stems.")
+        raise RuntimeError("Remote ZeroGPU Space returned no WAV stems.")
     output_files.sort()
     return output_files
 

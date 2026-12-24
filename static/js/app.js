@@ -1,10 +1,17 @@
 (() => {
-    const apiUrl = (path) => (window.VocalSeparateConfig ? window.VocalSeparateConfig.apiUrl(path) : path);
-    const downloadUrl = (path, filename) => (
-        window.VocalSeparateConfig
-            ? window.VocalSeparateConfig.downloadUrl(path, filename)
-            : path
-    );
+    const cfg = window.VocalSeparateConfig || null;
+    const isGradio = () => Boolean(cfg && cfg.isGradioMode && cfg.isGradioMode());
+    const apiUrl = (path) => (cfg ? cfg.apiUrl(path) : path);
+    const downloadUrl = (path, filename) => (cfg ? cfg.downloadUrl(path, filename) : path);
+    const stripExt = (name) => String(name || "").replace(/\.[^/.]+$/, "");
+    const cleanTrackQuery = (trackName) => {
+        let s = String(trackName || "").trim();
+        s = s.replace(/^YTDown\.com_YouTube_Media_[A-Za-z0-9_-]{8,15}_/i, "");
+        s = s.replace(/_\d{2,4}_\d{2,4}k$/i, "");
+        s = s.replace(/[\(\[\{]\s*(?:official\s*(?:music\s*)?(?:video|mv|audio|lyric(?:s)?)|lyric(?:s)?|hd|4k|hq|mv|audio)\s*[\)\]\}]/gi, " ");
+        s = s.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+        return s || String(trackName || "").trim();
+    };
     const STEM_ORDER = ["vocals", "accompaniment", "instrumental", "drums", "bass", "guitar", "piano", "other"];
     const STEM_COLORS = {
         vocals: "#a855f7",
@@ -22,6 +29,7 @@
         mode: "single", // "single" | "batch"
         quality: localStorage.getItem("vs-quality") || "quality", // "quality" | "fast"
         uploadedWav: "",
+        gradioUploads: {}, // key -> { fileData, previewUrl, trackName }
         batchItems: [], // { id, origName, wavName, status, progress, stage, result, error }
         selectedModel: "2stems",
         modelStatuses: {},
@@ -229,6 +237,23 @@
     }
 
     function sendUploadXhr(file, onProgress) {
+        if (isGradio()) {
+            return cfg.gradioUploadFile(file, onProgress).then((fileData) => {
+                const previewUrl = URL.createObjectURL(file);
+                state.gradioUploads[file.name] = {
+                    fileData,
+                    previewUrl,
+                    trackName: stripExt(file.name) || file.name
+                };
+                return {
+                    code: 0,
+                    msg: "Uploaded to HF Space • Ready to separate",
+                    data: file.name,
+                    previewUrl,
+                    fileData
+                };
+            });
+        }
         return new Promise((resolve, reject) => {
             const formData = new FormData();
             formData.append("audio", file);
@@ -284,7 +309,7 @@
             $("uploadedFileName").textContent = res.data;
             $("uploadedFileMsg").textContent = res.msg || "Ready to separate";
             $("downloadMp3Btn").style.display = "none";
-            $("previewAudio").src = apiUrl(`/static/tmp/${encodeURIComponent(res.data)}`);
+            $("previewAudio").src = res.previewUrl || apiUrl(`/static/tmp/${encodeURIComponent(res.data)}`);
             $("uploadedFile").classList.add("show");
             $("processStatus").textContent = "Ready to separate";
             showToast("File uploaded");
@@ -323,68 +348,116 @@
         pctText.textContent = "4%";
 
         try {
-            const createResp = await fetch(apiUrl("/youtube"), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url })
-            });
-            const created = await createResp.json();
-            if (created.code !== 0) {
-                throw new Error(created.msg || "Could not start YouTube download.");
-            }
-
-            const jobId = created.job_id;
-            while (true) {
-                await new Promise((r) => setTimeout(r, 350));
-                const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
-                const job = await pollResp.json();
-                if (job.code !== 0) {
-                    throw new Error(job.msg || "Lost connection to YouTube download job.");
-                }
-
-                const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
-                progFill.style.width = `${pct}%`;
-                statusText.textContent = job.stage || "Downloading...";
-                pctText.textContent = `${pct}%`;
-
-                if (job.status === "error") {
-                    throw new Error(job.error || "YouTube download failed.");
-                }
-                if (job.status === "done") {
-                    const res = job.result;
-                    $("youtubeUrlInput").value = "";
-                    if (state.mode === "batch") {
-                        if (!state.batchItems.some((it) => it.wavName === res.wav_name && it.status !== "error")) {
-                            state.batchItems.push({
-                                id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                                origName: res.mp3_name,
-                                wavName: res.wav_name,
-                                mp3Url: res.mp3_url,
-                                mp3Name: res.mp3_name,
-                                status: "ready",
-                                progress: 100,
-                                stage: "Ready",
-                                result: null,
-                                error: null
-                            });
-                        }
-                        renderBatchQueue();
-                        showToast(`Downloaded "${res.title}.mp3" to batch`);
-                    } else {
-                        state.uploadedWav = res.wav_name;
-                        $("uploadedFileName").textContent = res.mp3_name;
-                        $("uploadedFileMsg").textContent = res.uploader
-                            ? `From YouTube (${res.uploader}) • Ready to separate`
-                            : "Downloaded from YouTube • Ready to separate";
-                        const dlBtn = $("downloadMp3Btn");
-                        dlBtn.href = downloadUrl(res.mp3_url, res.mp3_name);
-                        dlBtn.download = res.mp3_name;
-                        dlBtn.style.display = "";
-                        $("previewAudio").src = apiUrl(res.mp3_url);
-                        $("uploadedFile").classList.add("show");
-                        showToast(`Downloaded "${res.title}.mp3"`);
+            if (isGradio()) {
+                progFill.classList.add("indeterminate");
+                statusText.textContent = "Downloading MP3 on HF Space...";
+                pctText.textContent = "";
+                const [mp3FileData, metaJsonStr] = await cfg.gradioCall("download_youtube", [url]);
+                const meta = typeof metaJsonStr === "string" ? JSON.parse(metaJsonStr) : (metaJsonStr || {});
+                const mp3Url = cfg.resolveGradioFileUrl(mp3FileData);
+                const mp3Name = meta.mp3_name || mp3FileData?.orig_name || "youtube_audio.mp3";
+                const title = meta.title || stripExt(mp3Name);
+                state.gradioUploads[mp3Name] = {
+                    fileData: mp3FileData,
+                    previewUrl: mp3Url,
+                    trackName: title
+                };
+                $("youtubeUrlInput").value = "";
+                if (state.mode === "batch") {
+                    if (!state.batchItems.some((it) => it.wavName === mp3Name && it.status !== "error")) {
+                        state.batchItems.push({
+                            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                            origName: mp3Name,
+                            wavName: mp3Name,
+                            mp3Url,
+                            mp3Name,
+                            status: "ready",
+                            progress: 100,
+                            stage: "Ready",
+                            result: null,
+                            error: null
+                        });
                     }
-                    break;
+                    renderBatchQueue();
+                    showToast(`Downloaded "${title}.mp3" to batch`);
+                } else {
+                    state.uploadedWav = mp3Name;
+                    $("uploadedFileName").textContent = mp3Name;
+                    $("uploadedFileMsg").textContent = meta.uploader
+                        ? `From YouTube (${meta.uploader}) • Ready to separate`
+                        : "Downloaded from YouTube • Ready to separate";
+                    const dlBtn = $("downloadMp3Btn");
+                    dlBtn.href = mp3Url;
+                    dlBtn.download = mp3Name;
+                    dlBtn.style.display = "";
+                    $("previewAudio").src = mp3Url;
+                    $("uploadedFile").classList.add("show");
+                    showToast(`Downloaded "${title}.mp3"`);
+                }
+            } else {
+                const createResp = await fetch(apiUrl("/youtube"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ url })
+                });
+                const created = await createResp.json();
+                if (created.code !== 0) {
+                    throw new Error(created.msg || "Could not start YouTube download.");
+                }
+
+                const jobId = created.job_id;
+                while (true) {
+                    await new Promise((r) => setTimeout(r, 350));
+                    const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
+                    const job = await pollResp.json();
+                    if (job.code !== 0) {
+                        throw new Error(job.msg || "Lost connection to YouTube download job.");
+                    }
+
+                    const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+                    progFill.style.width = `${pct}%`;
+                    statusText.textContent = job.stage || "Downloading...";
+                    pctText.textContent = `${pct}%`;
+
+                    if (job.status === "error") {
+                        throw new Error(job.error || "YouTube download failed.");
+                    }
+                    if (job.status === "done") {
+                        const res = job.result;
+                        $("youtubeUrlInput").value = "";
+                        if (state.mode === "batch") {
+                            if (!state.batchItems.some((it) => it.wavName === res.wav_name && it.status !== "error")) {
+                                state.batchItems.push({
+                                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                                    origName: res.mp3_name,
+                                    wavName: res.wav_name,
+                                    mp3Url: res.mp3_url,
+                                    mp3Name: res.mp3_name,
+                                    status: "ready",
+                                    progress: 100,
+                                    stage: "Ready",
+                                    result: null,
+                                    error: null
+                                });
+                            }
+                            renderBatchQueue();
+                            showToast(`Downloaded "${res.title}.mp3" to batch`);
+                        } else {
+                            state.uploadedWav = res.wav_name;
+                            $("uploadedFileName").textContent = res.mp3_name;
+                            $("uploadedFileMsg").textContent = res.uploader
+                                ? `From YouTube (${res.uploader}) • Ready to separate`
+                                : "Downloaded from YouTube • Ready to separate";
+                            const dlBtn = $("downloadMp3Btn");
+                            dlBtn.href = downloadUrl(res.mp3_url, res.mp3_name);
+                            dlBtn.download = res.mp3_name;
+                            dlBtn.style.display = "";
+                            $("previewAudio").src = apiUrl(res.mp3_url);
+                            $("uploadedFile").classList.add("show");
+                            showToast(`Downloaded "${res.title}.mp3"`);
+                        }
+                        break;
+                    }
                 }
             }
         } catch (err) {
@@ -529,6 +602,7 @@
     let modelStatusTimer = null;
 
     async function fetchModelStatuses() {
+        if (isGradio()) return;
         try {
             const resp = await fetch(apiUrl("/models/status"));
             const res = await resp.json();
@@ -661,6 +735,69 @@
         });
     }
 
+    function saveGradioLibrary() {
+        if (!isGradio()) return;
+        try {
+            const serializable = state.tracks.slice(0, 25).map((t) => ({
+                name: t.name,
+                dirname: t.dirname,
+                mtime: t.mtime,
+                stems: (t.stems || []).map((s) => ({
+                    name: s.name,
+                    filename: s.filename,
+                    url: s.url,
+                    fileData: s.fileData || null
+                })),
+                sourceFileData: t.sourceFileData || null,
+                zipUrl: t.zipUrl || null
+            }));
+            sessionStorage.setItem("vs_gradio_library", JSON.stringify(serializable));
+        } catch {
+            // ignore storage quota errors
+        }
+    }
+
+    function upsertGradioTrack(track) {
+        state.tracks = [track, ...state.tracks.filter((t) => t.name !== track.name)];
+        saveGradioLibrary();
+        renderLibrary();
+    }
+
+    async function runGradioSeparation(uploadKey, model, quality, onHeartbeat) {
+        const upload = state.gradioUploads[uploadKey];
+        if (!upload || !upload.fileData) {
+            throw new Error(`Uploaded file "${uploadKey}" is no longer available. Please upload again.`);
+        }
+        const [stemsList, zipFileData] = await cfg.gradioCall(
+            "separate_stems",
+            [upload.fileData, model, quality],
+            { onHeartbeat }
+        );
+        const fileItems = Array.isArray(stemsList) ? stemsList : [];
+        if (!fileItems.length) {
+            throw new Error("HF ZeroGPU returned no stem files.");
+        }
+        const stems = fileItems.map((f) => {
+            const fname = f.orig_name || (f.path ? f.path.split("/").pop() : "stem.wav");
+            return {
+                name: stripExt(fname) || fname,
+                filename: fname,
+                url: cfg.resolveGradioFileUrl(f),
+                fileData: f
+            };
+        });
+        const track = {
+            name: upload.trackName || stripExt(uploadKey) || uploadKey,
+            dirname: "HF ZeroGPU (Cloud)",
+            mtime: Math.floor(Date.now() / 1000),
+            stems,
+            sourceFileData: upload.fileData,
+            zipUrl: zipFileData ? cfg.resolveGradioFileUrl(zipFileData) : null
+        };
+        upsertGradioTrack(track);
+        return track;
+    }
+
     // Separation Request (Single or Batch Async Job with Live Progress)
     $("separateBtn").addEventListener("click", async () => {
         if (state.isProcessing || state.isUploading) return;
@@ -705,113 +842,218 @@
         const timerId = setInterval(syncDisplay, 500);
 
         try {
-            let createResp;
-            if (isBatch) {
-                createResp = await fetch(apiUrl("/jobs/batch"), {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        wav_names: runnableBatch.map((it) => it.wavName),
+            if (isGradio()) {
+                if (isBatch) {
+                    let ok = 0;
+                    let fail = 0;
+                    const total = runnableBatch.length;
+                    for (let idx = 0; idx < total; idx++) {
+                        const item = runnableBatch[idx];
+                        const basePct = Math.round((idx / total) * 100);
+                        item.status = "running";
+                        item.progress = 20;
+                        item.stage = "HF ZeroGPU...";
+                        renderBatchQueue();
+                        lastJobState = {
+                            stage: `File ${idx + 1}/${total}: ${item.origName} (HF ZeroGPU)`,
+                            progress: Math.max(5, basePct),
+                            step: 2,
+                            status: "running"
+                        };
+                        syncDisplay();
+                        try {
+                            const track = await runGradioSeparation(
+                                item.wavName,
+                                state.selectedModel,
+                                state.quality,
+                                () => {
+                                    item.progress = Math.min(92, item.progress + 6);
+                                    renderBatchQueue();
+                                }
+                            );
+                            item.status = "done";
+                            item.progress = 100;
+                            item.stage = "Done";
+                            item.result = {
+                                track_name: track.name,
+                                dirname: track.dirname,
+                                stems: track.stems,
+                                sourceFileData: track.sourceFileData,
+                                zipUrl: track.zipUrl
+                            };
+                            ok++;
+                            if (ok === 1 && !state.isPlaying) {
+                                loadTrackIntoMixer(track);
+                            }
+                        } catch (fileErr) {
+                            fail++;
+                            item.status = "error";
+                            item.stage = "Failed";
+                            item.error = fileErr.message || "Separation failed";
+                        }
+                        renderBatchQueue();
+                    }
+                    const elapsed = Math.floor((Date.now() - startTs) / 1000);
+                    lastJobState = {
+                        stage: fail > 0 ? `Batch complete (${ok} succeeded, ${fail} failed)` : `Batch complete (${ok}/${total} separated)`,
+                        progress: 100,
+                        step: 3,
+                        status: ok === 0 && fail > 0 ? "error" : "done"
+                    };
+                    syncDisplay();
+                    const msg = fail > 0
+                        ? `Batch finished in ${formatTime(elapsed)}: ${ok} succeeded, ${fail} failed.`
+                        : `Batch complete: separated ${ok} file${ok === 1 ? "" : "s"} in ${formatTime(elapsed)}.`;
+                    $("processStatus").textContent = msg;
+                    showAlert(msg, fail > 0 ? "error" : "success");
+                } else {
+                    lastJobState = {
+                        stage: `Sending audio to HF ZeroGPU (${state.selectedModel})...`,
+                        progress: 14,
+                        step: 1,
+                        status: "running"
+                    };
+                    syncDisplay();
+                    const progressTick = setInterval(() => {
+                        if (lastJobState.status === "running") {
+                            lastJobState = {
+                                stage: `Separating stems on HF ZeroGPU (${state.selectedModel}, ${state.quality})...`,
+                                progress: Math.min(92, lastJobState.progress + 3),
+                                step: 2,
+                                status: "running"
+                            };
+                        }
+                    }, 1200);
+                    try {
+                        const track = await runGradioSeparation(
+                            state.uploadedWav,
+                            state.selectedModel,
+                            state.quality
+                        );
+                        const elapsed = Math.floor((Date.now() - startTs) / 1000);
+                        lastJobState = {
+                            stage: "Separation complete",
+                            progress: 100,
+                            step: 3,
+                            status: "done"
+                        };
+                        syncDisplay();
+                        $("processStatus").textContent = `Completed in ${formatTime(elapsed)}`;
+                        showAlert(`Separated "${track.name}" into ${track.stems.length} stems.`, "success");
+                        loadTrackIntoMixer(track);
+                    } finally {
+                        clearInterval(progressTick);
+                    }
+                }
+            } else {
+                let createResp;
+                if (isBatch) {
+                    createResp = await fetch(apiUrl("/jobs/batch"), {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            wav_names: runnableBatch.map((it) => it.wavName),
+                            model: state.selectedModel,
+                            quality: state.quality
+                        })
+                    });
+                } else {
+                    const body = new URLSearchParams({
+                        wav_name: state.uploadedWav,
                         model: state.selectedModel,
                         quality: state.quality
-                    })
-                });
-            } else {
-                const body = new URLSearchParams({
-                    wav_name: state.uploadedWav,
-                    model: state.selectedModel,
-                    quality: state.quality
-                });
-                createResp = await fetch(apiUrl("/jobs"), {
-                    method: "POST",
-                    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-                    body
-                });
-            }
-
-            const created = await createResp.json();
-            if (created.code !== 0) {
-                throw new Error(created.msg || "Could not start separation job.");
-            }
-
-            const jobId = created.job_id;
-            let lastCompletedCount = 0;
-
-            while (true) {
-                await new Promise((r) => setTimeout(r, 350));
-                const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
-                const job = await pollResp.json();
-                if (job.code !== 0) {
-                    throw new Error(job.msg || "Lost connection to job.");
-                }
-
-                lastJobState = {
-                    stage: job.stage || "Separating...",
-                    progress: job.progress ?? lastJobState.progress,
-                    step: job.step || lastJobState.step,
-                    status: job.status
-                };
-
-                if (isBatch && Array.isArray(job.items)) {
-                    job.items.forEach((srvItem) => {
-                        const localItem = state.batchItems.find((it) => it.wavName === srvItem.wav_name);
-                        if (localItem) {
-                            localItem.status = srvItem.status;
-                            localItem.progress = srvItem.progress;
-                            localItem.stage = srvItem.stage;
-                            localItem.result = srvItem.result;
-                            localItem.error = srvItem.error;
-                        }
                     });
-                    renderBatchQueue();
-                    if ((job.completed_count || 0) > lastCompletedCount) {
-                        lastCompletedCount = job.completed_count;
-                        fetchLibrary();
+                    createResp = await fetch(apiUrl("/jobs"), {
+                        method: "POST",
+                        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                        body
+                    });
+                }
+
+                const created = await createResp.json();
+                if (created.code !== 0) {
+                    throw new Error(created.msg || "Could not start separation job.");
+                }
+
+                const jobId = created.job_id;
+                let lastCompletedCount = 0;
+
+                while (true) {
+                    await new Promise((r) => setTimeout(r, 350));
+                    const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
+                    const job = await pollResp.json();
+                    if (job.code !== 0) {
+                        throw new Error(job.msg || "Lost connection to job.");
                     }
-                }
 
-                syncDisplay();
+                    lastJobState = {
+                        stage: job.stage || "Separating...",
+                        progress: job.progress ?? lastJobState.progress,
+                        step: job.step || lastJobState.step,
+                        status: job.status
+                    };
 
-                if (job.status === "error") {
-                    throw new Error(job.error || "Separation failed.");
-                }
-                if (job.status === "done") {
-                    const elapsed = Math.floor((Date.now() - startTs) / 1000);
-                    if (isBatch) {
-                        const ok = job.completed_count || 0;
-                        const fail = job.failed_count || 0;
-                        const msg = fail > 0
-                            ? `Batch finished in ${formatTime(elapsed)}: ${ok} succeeded, ${fail} failed.`
-                            : `Batch complete: separated ${ok} file${ok === 1 ? "" : "s"} in ${formatTime(elapsed)}.`;
-                        $("processStatus").textContent = msg;
-                        showAlert(msg, fail > 0 ? "error" : "success");
-                        const firstDone = state.batchItems.find((it) => it.status === "done" && it.result);
-                        if (firstDone && !state.isPlaying) {
-                            loadTrackIntoMixer({
-                                name: firstDone.result.track_name,
-                                dirname: firstDone.result.dirname,
-                                stems: firstDone.result.stems
-                            });
+                    if (isBatch && Array.isArray(job.items)) {
+                        job.items.forEach((srvItem) => {
+                            const localItem = state.batchItems.find((it) => it.wavName === srvItem.wav_name);
+                            if (localItem) {
+                                localItem.status = srvItem.status;
+                                localItem.progress = srvItem.progress;
+                                localItem.stage = srvItem.stage;
+                                localItem.result = srvItem.result;
+                                localItem.error = srvItem.error;
+                            }
+                        });
+                        renderBatchQueue();
+                        if ((job.completed_count || 0) > lastCompletedCount) {
+                            lastCompletedCount = job.completed_count;
+                            fetchLibrary();
                         }
-                        await fetchLibrary();
-                    } else {
-                        const res = job.result;
-                        const stems = res.stems || res.urllist.map((url, i) => ({
-                            name: res.data[i],
-                            filename: `${res.data[i]}.wav`,
-                            url
-                        }));
-                        const track = {
-                            name: res.track_name || state.uploadedWav.replace(/\.wav$/i, ""),
-                            dirname: res.dirname,
-                            stems
-                        };
-                        $("processStatus").textContent = `Completed in ${formatTime(elapsed)}`;
-                        showAlert(`Separated "${track.name}" into ${stems.length} stems.`, "success");
-                        loadTrackIntoMixer(track);
-                        await fetchLibrary();
                     }
-                    break;
+
+                    syncDisplay();
+
+                    if (job.status === "error") {
+                        throw new Error(job.error || "Separation failed.");
+                    }
+                    if (job.status === "done") {
+                        const elapsed = Math.floor((Date.now() - startTs) / 1000);
+                        if (isBatch) {
+                            const ok = job.completed_count || 0;
+                            const fail = job.failed_count || 0;
+                            const msg = fail > 0
+                                ? `Batch finished in ${formatTime(elapsed)}: ${ok} succeeded, ${fail} failed.`
+                                : `Batch complete: separated ${ok} file${ok === 1 ? "" : "s"} in ${formatTime(elapsed)}.`;
+                            $("processStatus").textContent = msg;
+                            showAlert(msg, fail > 0 ? "error" : "success");
+                            const firstDone = state.batchItems.find((it) => it.status === "done" && it.result);
+                            if (firstDone && !state.isPlaying) {
+                                loadTrackIntoMixer({
+                                    name: firstDone.result.track_name,
+                                    dirname: firstDone.result.dirname,
+                                    stems: firstDone.result.stems
+                                });
+                            }
+                            await fetchLibrary();
+                        } else {
+                            const res = job.result;
+                            const stems = res.stems || res.urllist.map((url, i) => ({
+                                name: res.data[i],
+                                filename: `${res.data[i]}.wav`,
+                                url
+                            }));
+                            const track = {
+                                name: res.track_name || state.uploadedWav.replace(/\.wav$/i, ""),
+                                dirname: res.dirname,
+                                stems
+                            };
+                            $("processStatus").textContent = `Completed in ${formatTime(elapsed)}`;
+                            showAlert(`Separated "${track.name}" into ${stems.length} stems.`, "success");
+                            loadTrackIntoMixer(track);
+                            await fetchLibrary();
+                        }
+                        break;
+                    }
                 }
             }
         } catch (err) {
@@ -836,6 +1078,18 @@
 
     // Library
     async function fetchLibrary() {
+        if (isGradio()) {
+            try {
+                const raw = sessionStorage.getItem("vs_gradio_library");
+                state.tracks = raw ? JSON.parse(raw) : [];
+            } catch {
+                state.tracks = [];
+            }
+            const copyBtn = $("copyPathBtn");
+            if (copyBtn) copyBtn.style.display = "none";
+            renderLibrary();
+            return;
+        }
         try {
             const resp = await fetch(apiUrl("/history"));
             const res = await resp.json();
@@ -1029,7 +1283,32 @@
         vocalsBtn.classList.toggle("active", isVocalsOnly);
     }
 
+    async function triggerBlobDownload(url, filename) {
+        try {
+            showToast(`Downloading ${filename || "audio"}...`);
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const blob = await resp.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = blobUrl;
+            a.download = filename || "download.wav";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+        } catch {
+            window.open(url, "_blank", "noopener");
+        }
+    }
+
     $("stemsList").addEventListener("click", (e) => {
+        const dl = e.target.closest(".dl-btn");
+        if (dl && isGradio()) {
+            e.preventDefault();
+            triggerBlobDownload(dl.href, dl.getAttribute("download") || "stem.wav");
+            return;
+        }
         const btn = e.target.closest(".ms-btn");
         if (!btn) return;
         const idx = Number(btn.closest(".stem-row").dataset.idx);
@@ -1340,6 +1619,14 @@
 
     async function persistLyrics(trackName, record) {
         if (!trackName || !record) return;
+        if (isGradio()) {
+            try {
+                localStorage.setItem(`vs_lyrics_${trackName}`, JSON.stringify(record));
+            } catch {
+                // ignore storage errors
+            }
+            return;
+        }
         try {
             await fetch(apiUrl("/lyrics/save"), {
                 method: "POST",
@@ -1358,10 +1645,16 @@
             $("lyricsCandidates").innerHTML = '<div style="font-size:12px;color:var(--text-dim);padding:6px 2px">Searching LRCLIB...</div>';
         }
         try {
-            const params = new URLSearchParams({ q });
-            if (duration) params.set("duration", String(duration));
-            const resp = await fetch(apiUrl(`/lyrics/search?${params.toString()}`));
-            const res = await resp.json();
+            let res;
+            if (isGradio()) {
+                const [jsonStr] = await cfg.gradioCall("search_lyrics", [q, duration ? String(duration) : ""]);
+                res = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+            } else {
+                const params = new URLSearchParams({ q });
+                if (duration) params.set("duration", String(duration));
+                const resp = await fetch(apiUrl(`/lyrics/search?${params.toString()}`));
+                res = await resp.json();
+            }
             if (token !== state.lyricsReqToken) return;
 
             if (res.code !== 0) {
@@ -1426,6 +1719,21 @@
         $("lyricsViewport").innerHTML = '<div class="lyrics-placeholder">Searching for synced lyrics...</div>';
 
         try {
+            if (isGradio()) {
+                const suggested = cleanTrackQuery(trackName);
+                $("lyricsQueryInput").value = suggested;
+                try {
+                    const cachedRaw = localStorage.getItem(`vs_lyrics_${trackName}`);
+                    if (cachedRaw) {
+                        applyLyricsRecord(JSON.parse(cachedRaw));
+                        return;
+                    }
+                } catch {
+                    // ignore cache errors
+                }
+                await searchLyricsOnline(suggested, state.duration || null, true, token);
+                return;
+            }
             const resp = await fetch(apiUrl(`/lyrics?track=${encodeURIComponent(trackName)}`));
             const res = await resp.json();
             if (token !== state.lyricsReqToken) return;
@@ -1449,12 +1757,25 @@
         const token = ++state.lyricsReqToken;
         setLyricsBusy(true, "Fingerprinting audio via Shazam...", 35);
         try {
-            const resp = await fetch(apiUrl("/lyrics/fingerprint"), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ track: trackName })
-            });
-            const res = await resp.json();
+            let res;
+            if (isGradio()) {
+                const fpFile = state.activeTrack?.sourceFileData || state.activeTrack?.stems?.[0]?.fileData;
+                if (!fpFile) {
+                    throw new Error("Original audio file is not available in this session for fingerprinting.");
+                }
+                const [jsonStr] = await cfg.gradioCall("fingerprint_lyrics", [
+                    fpFile,
+                    state.duration ? String(state.duration) : ""
+                ]);
+                res = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+            } else {
+                const resp = await fetch(apiUrl("/lyrics/fingerprint"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ track: trackName })
+                });
+                res = await resp.json();
+            }
             if (token !== state.lyricsReqToken) return;
 
             if (res.code !== 0) {
@@ -1498,37 +1819,80 @@
 
         setLyricsBusy(true, `Starting Whisper (${model})...`, 5);
         try {
-            const createResp = await fetch(apiUrl("/lyrics/whisper"), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ track: trackName, model, language })
-            });
-            const created = await createResp.json();
-            if (token !== state.lyricsReqToken) return;
-            if (created.code !== 0) {
-                throw new Error(created.msg || "Could not start Whisper transcription.");
-            }
-
-            const jobId = created.job_id;
-            while (true) {
-                await new Promise((r) => setTimeout(r, 400));
-                if (token !== state.lyricsReqToken) return;
-                const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
-                const job = await pollResp.json();
-                if (token !== state.lyricsReqToken) return;
-                if (job.code !== 0) {
-                    throw new Error(job.msg || "Lost Whisper job status.");
+            if (isGradio()) {
+                const vocalStem = state.activeTrack?.stems?.find((s) => s.name.toLowerCase() === "vocals");
+                const targetFile = vocalStem?.fileData || state.activeTrack?.sourceFileData || state.activeTrack?.stems?.[0]?.fileData;
+                if (!targetFile) {
+                    throw new Error("No vocal stem available in this session for Whisper transcription.");
                 }
-                setLyricsBusy(true, `${job.stage} (${formatTime(job.elapsed || 0)})`, job.progress ?? 30);
-
-                if (job.status === "error") {
-                    throw new Error(job.error || "Whisper transcription failed.");
-                }
-                if (job.status === "done") {
-                    applyLyricsRecord(job.result);
+                const startMs = Date.now();
+                let pct = 20;
+                const tick = setInterval(() => {
+                    if (token !== state.lyricsReqToken) return;
+                    pct = Math.min(92, pct + 4);
+                    const sec = Math.floor((Date.now() - startMs) / 1000);
+                    setLyricsBusy(true, `Transcribing on HF ZeroGPU Whisper (${model})... (${formatTime(sec)})`, pct);
+                }, 1000);
+                try {
+                    const [jsonStr] = await cfg.gradioCall("transcribe_whisper", [targetFile, model, language || ""]);
+                    if (token !== state.lyricsReqToken) return;
+                    const parsed = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+                    if (!parsed || !parsed.syncedLyrics) {
+                        throw new Error("Whisper did not detect any sung vocals in this track.");
+                    }
+                    const detectedLang = (parsed.language || language || "").toUpperCase();
+                    const langSuffix = detectedLang ? `, ${detectedLang}` : "";
+                    const record = {
+                        id: `whisper:${model}:${Date.now()}`,
+                        trackName: cleanTrackQuery(trackName),
+                        artistName: `Transcribed (vocals.wav${langSuffix})`,
+                        albumName: "",
+                        duration: state.duration || null,
+                        syncedLyrics: parsed.syncedLyrics,
+                        plainLyrics: parsed.plainLyrics,
+                        source: `Whisper (${model})`,
+                        offset: 0.0
+                    };
+                    applyLyricsRecord(record);
+                    persistLyrics(trackName, record);
                     $("lyricsSearchBox").classList.remove("show");
                     showToast(`Transcribed with Whisper (${model})`);
-                    break;
+                } finally {
+                    clearInterval(tick);
+                }
+            } else {
+                const createResp = await fetch(apiUrl("/lyrics/whisper"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ track: trackName, model, language })
+                });
+                const created = await createResp.json();
+                if (token !== state.lyricsReqToken) return;
+                if (created.code !== 0) {
+                    throw new Error(created.msg || "Could not start Whisper transcription.");
+                }
+
+                const jobId = created.job_id;
+                while (true) {
+                    await new Promise((r) => setTimeout(r, 400));
+                    if (token !== state.lyricsReqToken) return;
+                    const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
+                    const job = await pollResp.json();
+                    if (token !== state.lyricsReqToken) return;
+                    if (job.code !== 0) {
+                        throw new Error(job.msg || "Lost Whisper job status.");
+                    }
+                    setLyricsBusy(true, `${job.stage} (${formatTime(job.elapsed || 0)})`, job.progress ?? 30);
+
+                    if (job.status === "error") {
+                        throw new Error(job.error || "Whisper transcription failed.");
+                    }
+                    if (job.status === "done") {
+                        applyLyricsRecord(job.result);
+                        $("lyricsSearchBox").classList.remove("show");
+                        showToast(`Transcribed with Whisper (${model})`);
+                        break;
+                    }
                 }
             }
         } catch (err) {
@@ -1801,7 +2165,40 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
+    $("downloadMp3Btn").addEventListener("click", (e) => {
+        if (!isGradio()) return;
+        const btn = $("downloadMp3Btn");
+        if (btn.href && btn.href !== "#") {
+            e.preventDefault();
+            triggerBlobDownload(btn.href, btn.download || "youtube_audio.mp3");
+        }
+    });
+
     async function fetchBackendHealth() {
+        if (isGradio()) {
+            const hwEl = $("hwPill");
+            try {
+                const resp = await fetch(`${cfg.getApiBase()}/gradio_api/info`);
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                if (hwEl) {
+                    hwEl.className = "hw-pill cuda";
+                    hwEl.innerHTML = '<span class="hw-dot"></span>HF ZeroGPU • Direct';
+                }
+                state.modelStatuses = {
+                    "2stems": { state: "remote", downloaded: true, progress: 100 },
+                    "4stems": { state: "remote", downloaded: true, progress: 100 },
+                    "6stems": { state: "remote", downloaded: true, progress: 100 }
+                };
+                renderModelStatuses();
+            } catch {
+                if (hwEl) {
+                    hwEl.className = "hw-pill cpu";
+                    hwEl.innerHTML = '<span class="hw-dot"></span>HF Space Waking...';
+                }
+                setTimeout(fetchBackendHealth, 5000);
+            }
+            return;
+        }
         try {
             const resp = await fetch(apiUrl("/api/health"));
             const res = await resp.json();

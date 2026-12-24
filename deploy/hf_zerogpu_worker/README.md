@@ -13,30 +13,17 @@ license_link: LICENSE
 pinned: false
 ---
 
-# Vocal Separate · ZeroGPU Worker
+# Vocal Separate · ZeroGPU Backend
 
-Standalone Gradio ZeroGPU worker for [Vocal Separate](https://github.com/AClouDitation/vocal-separate).
+All-in-one Gradio ZeroGPU backend for [Vocal Separate](https://github.com/AClouDitation/vocal-separate) — connects directly to the GitHub Pages Studio UI at `https://aclouditation.github.io/vocal-separate/`.
 
-## Supported Models
+## Endpoints
 
-### Stem Separation (`/separate_stems`)
-- `2stems` — Vocals + Accompaniment (`BS-RoFormer`)
-- `4stems` — Vocals + Drums + Bass + Other (`HTDemucs`)
-- `6stems` — Vocals + Drums + Bass + Guitar + Piano + Other (`HTDemucs 6s`)
+### GPU-Accelerated (`@spaces.GPU`)
+- `/separate_stems` — `2stems` (`BS-RoFormer`), `4stems` (`HTDemucs`), `6stems` (`HTDemucs 6s`) with `quality`/`fast` presets; returns individual WAV stems + full ZIP archive.
+- `/transcribe_whisper` — OpenAI Whisper (`turbo`, `medium`, `small`, `base`, `tiny`, `large-v3`) with hallucination & RMS silence filtering.
 
-### Whisper Lyrics Transcription (`/transcribe_whisper`)
-- `turbo`, `medium`, `small`, `base`, `tiny`, `large-v3`
-
-## API Example (`gradio_client`)
-
-```python
-from gradio_client import Client, handle_file
-
-client = Client("<your-hf-username>/vocal-separate-gpu")
-zip_path, vocals_path, accomp_path = client.predict(
-    audio_path=handle_file("song.wav"),
-    model_key="2stems",
-    quality="quality",
-    api_name="/separate_stems",
-)
-```
+### CPU Helpers (Zero GPU Quota)
+- `/download_youtube` — Extract 192 kbps MP3 from a YouTube URL (`yt-dlp`).
+- `/search_lyrics` — Search synced/plain lyrics via LRCLIB.
+- `/fingerprint_lyrics` — Identify song via Shazam (`shazamio`) + LRCLIB lookup.

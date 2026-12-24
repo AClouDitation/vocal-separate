@@ -113,6 +113,11 @@ class CloudDeployTests(unittest.TestCase):
             in_wav = tmp_dir / "cloud_test_song.wav"
             in_wav.write_bytes(wav_bytes)
 
+            vocals_src = tmp_path / "vocals.wav"
+            accomp_src = tmp_path / "accompaniment.wav"
+            vocals_src.write_bytes(wav_bytes)
+            accomp_src.write_bytes(wav_bytes)
+
             fake_zip = tmp_path / "stems_2stems.zip"
             with zipfile.ZipFile(fake_zip, "w") as zf:
                 zf.writestr("vocals.wav", wav_bytes)
@@ -128,7 +133,7 @@ class CloudDeployTests(unittest.TestCase):
                 def predict(self, **kwargs):
                     calls.append((self.space_id, kwargs))
                     if kwargs.get("api_name") == "/separate_stems":
-                        return (str(fake_zip), None, None)
+                        return ([str(vocals_src), str(accomp_src)], str(fake_zip), None, None)
                     if kwargs.get("api_name") == "/transcribe_whisper":
                         return json.dumps(
                             {

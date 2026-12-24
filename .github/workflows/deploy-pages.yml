@@ -69,8 +69,11 @@ jobs:
           assert "{{" not in html and "{%" not in html, "Unresolved Jinja template syntax in dist/index.html"
           (dist / "index.html").write_text(html, encoding="utf-8")
 
-          # Inject default API_BASE from GitHub Actions repository variable if configured
-          api_base = (os.environ.get("API_BASE") or "").strip().rstrip("/")
+          # Inject default API_BASE from GitHub Actions repository variable (fallback to live ZeroGPU Space)
+          api_base = (
+              os.environ.get("API_BASE")
+              or "https://aclouditation-vocal-separate-gpu.hf.space"
+          ).strip().rstrip("/")
           config_path = dist / "static" / "js" / "config.js"
           config_js = config_path.read_text(encoding="utf-8")
           prefix = f"window.__VOCAL_SEPARATE_DEFAULT_API_BASE__ = {json.dumps(api_base)};\n"

@@ -1,24 +1,34 @@
 """Standalone Hugging Face ZeroGPU Space for Vocal Separate.
 
-Exposes two Gradio API endpoints accelerated by Hugging Face ZeroGPU:
-- ``/separate_stems``: 2-stem (BS-RoFormer), 4-stem (HTDemucs), and 6-stem
-  (HTDemucs 6s) music source separation returning a ZIP of all WAV stems plus
-  preview audio players.
-- ``/transcribe_whisper``: OpenAI Whisper lyrics transcription returning JSON
-  segments + detected language.
+Serves both as a standalone Gradio web app and as the complete $0 cloud backend
+for the Vocal Separate GitHub Pages frontend via Gradio 5 REST/SSE APIs:
 
-Called remotely by the Vocal Separate Flask API Space via ``gradio_client``
-when ``VOCAL_SEPARATE_GPU_SPACE`` is configured, and also usable directly in
-the browser as a standalone Gradio app.
+GPU-accelerated endpoints (``@spaces.GPU``):
+- ``/separate_stems``: 2-stem (BS-RoFormer), 4-stem (HTDemucs), and 6-stem
+  (HTDemucs 6s) music source separation returning all individual WAV stems,
+  a ZIP archive, and audio previews.
+- ``/transcribe_whisper``: OpenAI Whisper lyrics transcription with
+  anti-hallucination + RMS silence filtering, returning JSON segments and
+  formatted synced LRC lyrics.
+
+Lightweight CPU endpoints (zero GPU quota used):
+- ``/download_youtube``: Extract 192 kbps MP3 from a YouTube URL via ``yt-dlp``.
+- ``/search_lyrics``: Search synced/plain lyrics on LRCLIB ranked by duration.
+- ``/fingerprint_lyrics``: Identify song via Shazam (``shazamio``) + LRCLIB.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import re
+import shutil
+import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 # Disable Gradio SSR mode for smoother ZeroGPU compatibility.
 os.environ.setdefault("GRADIO_SSR_MODE", "false")
@@ -26,6 +36,7 @@ os.environ.setdefault("GRADIO_SSR_MODE", "false")
 # IMPORTANT: `spaces` must be imported BEFORE `torch`, `audio_separator`, or `whisper`.
 import spaces  # noqa: E402, I001
 import gradio as gr  # noqa: E402, I001
+import requests  # noqa: E402, I001
 
 MODEL_MAP: dict[str, str] = {
     "2stems": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
@@ -46,11 +57,25 @@ OUTPUT_NAMES: dict[str, dict[str, str]] = {
     },
 }
 
+STEM_ORDER = ["vocals", "accompaniment", "instrumental", "drums", "bass", "guitar", "piano", "other"]
 WHISPER_MODELS = ("turbo", "medium", "small", "base", "tiny", "large-v3")
 
 MODEL_DIR = Path(os.environ.get("VOCAL_SEPARATE_MODEL_DIR", "/tmp/vocal_separate_models"))
 WHISPER_DIR = MODEL_DIR / "whisper"
 OUTPUT_ROOT = Path(os.environ.get("VOCAL_SEPARATE_OUTPUT_DIR", "/tmp/vocal_separate_outputs"))
+
+_LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+_LRCLIB_HEADERS = {
+    "User-Agent": "VocalSeparate/0.0.4 (https://github.com/AClouDitation/vocal-separate)"
+}
+
+_WHISPER_HALLUCINATION_RE = re.compile(
+    r"(?:请不吝点赞|明镜与点点|打赏支持|优优独播剧场|字幕由.{0,16}提供|中文字幕|请订阅|点赞订阅"
+    r"|感谢收看|谢谢观看|谢谢大家观看|未经作者授权|amara\.org|subtitles?\s+by"
+    r"|thank(?:s|\s+you)\s+for\s+watching|please\s+subscribe|like\s+and\s+subscribe"
+    r"|ご視聴ありがとう|チャンネル登録)",
+    re.IGNORECASE,
+)
 
 
 def _normalize_quality(raw: str) -> str:
@@ -62,15 +87,169 @@ def _resolve_model_key(model_key: str) -> str:
     return key if key in MODEL_MAP else "2stems"
 
 
+def _stem_sort_key(path: Path) -> tuple[int, str]:
+    stem = path.stem.lower()
+    idx = STEM_ORDER.index(stem) if stem in STEM_ORDER else 99
+    return (idx, stem)
+
+
+def _ensure_wav_input(audio_path: str, work_dir: Path) -> str:
+    """Convert video or non-WAV containers to WAV via ffmpeg if needed."""
+    src = Path(audio_path)
+    ext = src.suffix.lower()
+    if ext == ".wav":
+        return str(src)
+    wav_out = work_dir / "input_converted.wav"
+    cmd = ["ffmpeg", "-hide_banner", "-y", "-i", str(src)]
+    if ext in {".mp4", ".mov", ".avi", ".mkv", ".mpeg", ".webm"}:
+        cmd.append("-vn")
+    cmd.append(str(wav_out))
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if proc.returncode == 0 and wav_out.is_file() and wav_out.stat().st_size > 0:
+        return str(wav_out)
+    return str(src)
+
+
+def _format_lrc_timestamp(seconds: float) -> str:
+    sec = max(0.0, float(seconds))
+    mins = int(sec // 60)
+    rem = sec - mins * 60
+    return f"[{mins:02d}:{rem:05.2f}]"
+
+
+def _load_mono_for_rms(audio_path: str):
+    try:
+        import soundfile as sf
+
+        data, sr = sf.read(audio_path, dtype="float32", always_2d=True)
+        return data.mean(axis=1), sr
+    except Exception:
+        return None, None
+
+
+def _segment_rms(mono, sr: int | None, start: float, end: float) -> float | None:
+    if mono is None or not sr:
+        return None
+    s_idx = max(0, int(float(start) * sr))
+    e_idx = min(len(mono), int(float(end) * sr))
+    if e_idx <= s_idx:
+        return 0.0
+    import numpy as np
+
+    seg_audio = mono[s_idx:e_idx]
+    return float(np.sqrt(np.mean(seg_audio * seg_audio)))
+
+
+def _is_hallucinated_segment(seg: dict, text: str, rms: float | None) -> bool:
+    if not text:
+        return True
+    if _WHISPER_HALLUCINATION_RE.search(text):
+        return True
+    no_speech = float(seg.get("no_speech_prob") or 0.0)
+    avg_logprob = float(seg.get("avg_logprob") or 0.0)
+    comp_ratio = float(seg.get("compression_ratio") or 0.0)
+    if no_speech > 0.65:
+        return True
+    if no_speech > 0.4 and avg_logprob < -1.1:
+        return True
+    if comp_ratio > 2.4:
+        return True
+    if rms is not None and rms < 0.004:
+        return True
+    return False
+
+
+def _is_youtube_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtu.be",
+    } or host.endswith(".youtube.com")
+
+
+def _sanitize_title(title: str, fallback_id: str = "youtube_audio") -> str:
+    s = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", title or "")
+    s = re.sub(r"\s+", " ", s).strip(" .")
+    if len(s) > 120:
+        s = s[:120].rstrip(" .")
+    return s or fallback_id
+
+
+def _query_lrclib(query: str, duration: float | None = None) -> list[dict]:
+    resp = requests.get(
+        _LRCLIB_SEARCH_URL,
+        params={"q": query},
+        headers=_LRCLIB_HEADERS,
+        timeout=10,
+    )
+    resp.raise_for_status()
+    raw_items = resp.json()
+    if not isinstance(raw_items, list):
+        return []
+
+    candidates = []
+    for item in raw_items:
+        synced = (item.get("syncedLyrics") or "").strip() or None
+        plain = (item.get("plainLyrics") or "").strip() or None
+        if not synced and not plain:
+            continue
+        item_dur = item.get("duration")
+        dur_diff = (
+            abs(float(item_dur) - float(duration))
+            if (duration is not None and item_dur is not None)
+            else 999.0
+        )
+        candidates.append(
+            {
+                "id": item.get("id"),
+                "trackName": item.get("trackName") or "",
+                "artistName": item.get("artistName") or "",
+                "albumName": item.get("albumName") or "",
+                "duration": item_dur,
+                "syncedLyrics": synced,
+                "plainLyrics": plain,
+                "source": "LRCLIB",
+                "_score": (
+                    0 if synced else 1,
+                    0 if dur_diff <= 5.0 else (1 if dur_diff <= 15.0 else 2),
+                    dur_diff,
+                ),
+            }
+        )
+
+    candidates.sort(key=lambda c: c["_score"])
+    for c in candidates:
+        c.pop("_score", None)
+    return candidates
+
+
+def _parse_optional_float(raw: str | float | int | None) -> float | None:
+    if raw in (None, "", "null"):
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 @spaces.GPU(duration=120)
 def separate_stems(
     audio_path: str,
     model_key: str = "2stems",
     quality: str = "quality",
-) -> tuple[str, str | None, str | None]:
-    """Separate an audio track into 2/4/6 stems using ZeroGPU acceleration."""
+) -> tuple[list[str], str, str | None, str | None]:
+    """Separate an audio/video track into 2/4/6 WAV stems using ZeroGPU acceleration."""
     if not audio_path:
-        raise gr.Error("Please provide an input audio file.")
+        raise gr.Error("Please provide an input audio or video file.")
 
     import torch
     from audio_separator.separator import Separator
@@ -83,6 +262,7 @@ def separate_stems(
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     out_dir = Path(tempfile.mkdtemp(prefix="sep_", dir=str(OUTPUT_ROOT)))
 
+    prepared_input = _ensure_wav_input(audio_path, out_dir)
     use_cuda = torch.cuda.is_available()
     separator = Separator(
         output_dir=str(out_dir),
@@ -101,12 +281,12 @@ def separate_stems(
         elif hasattr(inst, "is_roformer"):
             inst.overlap = 2 if qmode == "fast" else 4
 
-    outputs = separator.separate(audio_path, OUTPUT_NAMES[mkey])
+    outputs = separator.separate(prepared_input, OUTPUT_NAMES[mkey])
     if not outputs:
         raise gr.Error(f"Model {model_filename} produced no output files.")
 
     resolved = [Path(p) if Path(p).is_absolute() else (out_dir / p) for p in outputs]
-    existing = [p for p in resolved if p.exists()]
+    existing = sorted((p for p in resolved if p.exists()), key=_stem_sort_key)
     if not existing:
         raise gr.Error(f"Separated stem files were not found: {outputs}")
 
@@ -118,6 +298,7 @@ def separate_stems(
     vocals_file = next((p for p in existing if "vocal" in p.name.lower()), existing[0])
     other_file = next((p for p in existing if p != vocals_file), None)
     return (
+        [str(p) for p in existing],
         str(zip_path),
         str(vocals_file) if vocals_file else None,
         str(other_file) if other_file else None,
@@ -130,7 +311,7 @@ def transcribe_whisper(
     model_name: str = "turbo",
     language: str = "",
 ) -> str:
-    """Transcribe an audio stem into timestamped Whisper segments (JSON)."""
+    """Transcribe an audio stem into filtered Whisper segments + synced LRC (JSON)."""
     if not audio_path:
         raise gr.Error("Please provide an input audio file.")
 
@@ -166,22 +347,197 @@ def transcribe_whisper(
             opts["initial_prompt"] = "以下是歌曲的中文歌词。"
 
     result = model.transcribe(audio_path, **opts)
+    mono, sr = _load_mono_for_rms(audio_path)
+
     segments = []
+    lrc_lines = []
+    plain_lines = []
     for seg in result.get("segments") or []:
+        text = (seg.get("text") or "").strip()
+        start = float(seg.get("start") or 0.0)
+        end = float(seg.get("end") or 0.0)
+        rms = _segment_rms(mono, sr, start, end)
+        if _is_hallucinated_segment(seg, text, rms):
+            continue
         segments.append(
             {
-                "start": float(seg.get("start") or 0.0),
-                "end": float(seg.get("end") or 0.0),
-                "text": (seg.get("text") or "").strip(),
+                "start": start,
+                "end": end,
+                "text": text,
                 "no_speech_prob": float(seg.get("no_speech_prob") or 0.0),
                 "avg_logprob": float(seg.get("avg_logprob") or 0.0),
                 "compression_ratio": float(seg.get("compression_ratio") or 0.0),
             }
         )
+        lrc_lines.append(f"{_format_lrc_timestamp(start)} {text}")
+        plain_lines.append(text)
+
     return json.dumps(
         {
             "language": result.get("language") or lang or "",
             "segments": segments,
+            "syncedLyrics": "\n".join(lrc_lines) if lrc_lines else None,
+            "plainLyrics": "\n".join(plain_lines) if plain_lines else None,
+            "line_count": len(lrc_lines),
+        },
+        ensure_ascii=False,
+    )
+
+
+def download_youtube(url: str) -> tuple[str, str]:
+    """Download audio from a YouTube URL as a 192 kbps MP3 (runs on CPU, 0 GPU quota)."""
+    cleaned_url = (url or "").strip()
+    if not cleaned_url or not _is_youtube_url(cleaned_url):
+        raise gr.Error("Please enter a valid YouTube URL (youtube.com or youtu.be).")
+
+    import yt_dlp
+
+    OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(tempfile.mkdtemp(prefix="yt_", dir=str(OUTPUT_ROOT)))
+
+    meta_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+    }
+    with yt_dlp.YoutubeDL(meta_opts) as ydl:
+        info = ydl.extract_info(cleaned_url, download=False)
+    if not info:
+        raise gr.Error("Could not read video metadata from YouTube.")
+
+    video_id = info.get("id") or "youtube_audio"
+    safe_title = _sanitize_title(info.get("title") or video_id, fallback_id=video_id)
+    uploader = info.get("uploader") or info.get("channel") or ""
+    duration = info.get("duration")
+
+    dl_opts = {
+        "format": "bestaudio/best",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "outtmpl": str(out_dir / "audio.%(ext)s"),
+        "postprocessors": [
+            {
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }
+        ],
+    }
+    with yt_dlp.YoutubeDL(dl_opts) as ydl:
+        ydl.download([cleaned_url])
+
+    produced = out_dir / "audio.mp3"
+    if not produced.is_file():
+        mp3s = list(out_dir.glob("*.mp3"))
+        if not mp3s:
+            raise gr.Error("MP3 conversion did not produce an output file.")
+        produced = mp3s[0]
+
+    mp3_name = f"{safe_title}.mp3"
+    final_mp3 = out_dir / mp3_name
+    shutil.move(str(produced), str(final_mp3))
+
+    meta = {
+        "code": 0,
+        "title": safe_title,
+        "uploader": uploader,
+        "duration": duration,
+        "mp3_name": mp3_name,
+    }
+    return str(final_mp3), json.dumps(meta, ensure_ascii=False)
+
+
+def search_lyrics(query: str, duration_str: str = "") -> str:
+    """Search LRCLIB for synced/plain lyrics (runs on CPU, 0 GPU quota)."""
+    q = (query or "").strip()
+    if not q:
+        return json.dumps({"code": 1, "msg": "Search query is required", "results": []})
+    duration = _parse_optional_float(duration_str)
+    try:
+        results = _query_lrclib(q, duration)
+        return json.dumps({"code": 0, "results": results}, ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps(
+            {"code": 1, "msg": f"Lyrics lookup failed: {exc}", "results": []},
+            ensure_ascii=False,
+        )
+
+
+def fingerprint_lyrics(audio_path: str, duration_str: str = "") -> str:
+    """Identify a song via Shazam audio fingerprint and fetch LRCLIB lyrics (CPU)."""
+    if not audio_path:
+        return json.dumps(
+            {"code": 1, "msg": "No audio file available to fingerprint", "results": []}
+        )
+
+    duration = _parse_optional_float(duration_str)
+
+    async def _recognize(path: str):
+        from shazamio import Shazam
+
+        async with Shazam() as shazam:
+            return await shazam.recognize(path)
+
+    try:
+        out = asyncio.run(_recognize(audio_path))
+    except Exception as exc:
+        return json.dumps(
+            {"code": 1, "msg": f"Audio fingerprinting failed: {exc}", "results": []},
+            ensure_ascii=False,
+        )
+
+    track_info = (out or {}).get("track") or {}
+    title = (track_info.get("title") or "").strip()
+    artist = (track_info.get("subtitle") or "").strip()
+    if not title:
+        return json.dumps(
+            {
+                "code": 1,
+                "msg": "Audio fingerprint did not match any known song. Try Whisper instead.",
+                "results": [],
+            },
+            ensure_ascii=False,
+        )
+
+    shazam_plain = None
+    for sec in track_info.get("sections") or []:
+        if sec.get("type") == "LYRICS" and sec.get("text"):
+            shazam_plain = "\n".join(sec["text"]).strip()
+            break
+
+    query = f"{title} {artist}".strip()
+    results: list[dict] = []
+    try:
+        results = _query_lrclib(query, duration)
+        if not results and artist:
+            results = _query_lrclib(title, duration)
+        for item in results:
+            item["source"] = "Shazam + LRCLIB"
+    except Exception:
+        pass
+
+    if shazam_plain:
+        results.append(
+            {
+                "id": f"shazam:{track_info.get('key', title)}",
+                "trackName": title,
+                "artistName": artist,
+                "albumName": "",
+                "duration": duration,
+                "syncedLyrics": None,
+                "plainLyrics": shazam_plain,
+                "source": "Shazam",
+            }
+        )
+
+    return json.dumps(
+        {
+            "code": 0,
+            "identified": {"title": title, "artist": artist},
+            "query": query,
+            "results": results,
         },
         ensure_ascii=False,
     )
@@ -189,14 +545,18 @@ def transcribe_whisper(
 
 with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
     gr.Markdown(
-        "# Vocal Separate · ZeroGPU Worker\n"
+        "# Vocal Separate · ZeroGPU Backend\n"
         "GPU-accelerated stem separation (`BS-RoFormer` 2-stem, `HTDemucs` 4-stem, "
-        "`HTDemucs 6s` 6-stem) and OpenAI Whisper lyrics transcription."
+        "`HTDemucs 6s` 6-stem), OpenAI Whisper lyrics transcription, YouTube MP3 import, "
+        "LRCLIB search, and Shazam audio fingerprinting.\n\n"
+        "Use the full interactive multi-stem mixer at "
+        "[aclouditation.github.io/vocal-separate](https://aclouditation.github.io/vocal-separate/) "
+        "or test endpoints directly below."
     )
 
     with gr.Tab("Stem Separation"):
         with gr.Row():
-            sep_in = gr.Audio(label="Input Audio", type="filepath")
+            sep_in = gr.File(label="Input Audio / Video", type="filepath")
             with gr.Column():
                 sep_model = gr.Dropdown(
                     choices=list(MODEL_MAP.keys()),
@@ -210,20 +570,22 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
                 )
                 sep_btn = gr.Button("Separate Stems", variant="primary")
         with gr.Row():
-            sep_zip = gr.File(label="All Stems (ZIP)")
+            sep_stems = gr.Files(label="Separated Stems (WAV)")
+            sep_zip = gr.File(label="All Stems Archive (ZIP)")
+        with gr.Row():
             sep_vocals = gr.Audio(label="Vocals Preview (WAV)", type="filepath")
             sep_other = gr.Audio(label="Accompaniment / Second Stem (WAV)", type="filepath")
 
         sep_btn.click(
             fn=separate_stems,
             inputs=[sep_in, sep_model, sep_quality],
-            outputs=[sep_zip, sep_vocals, sep_other],
+            outputs=[sep_stems, sep_zip, sep_vocals, sep_other],
             api_name="separate_stems",
         )
 
     with gr.Tab("Whisper Lyrics Transcription"):
         with gr.Row():
-            wh_in = gr.Audio(label="Vocal Stem Audio", type="filepath")
+            wh_in = gr.File(label="Vocal Stem Audio", type="filepath")
             with gr.Column():
                 wh_model = gr.Dropdown(
                     choices=list(WHISPER_MODELS),
@@ -235,7 +597,7 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
                     label="Language Code (optional, e.g. zh, en, ja, ko)",
                 )
                 wh_btn = gr.Button("Transcribe", variant="primary")
-        wh_out = gr.Code(label="Whisper Segments JSON", language="json")
+        wh_out = gr.Code(label="Whisper Segments + LRC JSON", language="json")
 
         wh_btn.click(
             fn=transcribe_whisper,
@@ -244,11 +606,50 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
             api_name="transcribe_whisper",
         )
 
+    with gr.Tab("YouTube & Lyrics Tools (CPU)"):
+        with gr.Row():
+            yt_url = gr.Textbox(label="YouTube URL")
+            yt_btn = gr.Button("Download MP3")
+        with gr.Row():
+            yt_file = gr.File(label="Extracted MP3")
+            yt_meta = gr.Code(label="Metadata JSON", language="json")
+        yt_btn.click(
+            fn=download_youtube,
+            inputs=[yt_url],
+            outputs=[yt_file, yt_meta],
+            api_name="download_youtube",
+        )
+
+        with gr.Row():
+            lrc_q = gr.Textbox(label="LRCLIB Search Query")
+            lrc_dur = gr.Textbox(value="", label="Duration (sec, optional)")
+            lrc_btn = gr.Button("Search LRCLIB")
+        lrc_out = gr.Code(label="LRCLIB Results JSON", language="json")
+        lrc_btn.click(
+            fn=search_lyrics,
+            inputs=[lrc_q, lrc_dur],
+            outputs=[lrc_out],
+            api_name="search_lyrics",
+        )
+
+        with gr.Row():
+            fp_in = gr.File(label="Audio to Fingerprint (Shazam)", type="filepath")
+            fp_dur = gr.Textbox(value="", label="Duration (sec, optional)")
+            fp_btn = gr.Button("Identify & Fetch Lyrics")
+        fp_out = gr.Code(label="Fingerprint Results JSON", language="json")
+        fp_btn.click(
+            fn=fingerprint_lyrics,
+            inputs=[fp_in, fp_dur],
+            outputs=[fp_out],
+            api_name="fingerprint_lyrics",
+        )
+
     gr.Markdown(
         "---\n"
         "**Disclaimer:** For personal study, music practice, and research only. "
         "You are solely responsible for ensuring you own or have permission to process "
-        "any uploaded audio. Provided *AS IS* without warranty under the MIT + NO CLAUDE License (MITNC-1.0 · LicenseRef-MITNC-1.0)."
+        "any uploaded audio or YouTube URLs. Provided *AS IS* without warranty under "
+        "the MIT + NO CLAUDE License (MITNC-1.0 · LicenseRef-MITNC-1.0)."
     )
 
 
