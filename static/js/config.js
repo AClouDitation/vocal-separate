@@ -54,6 +54,11 @@
         return cleaned;
     }
 
+    function getLrclibBase() {
+        const injected = normalizeBase(window.__VOCAL_SEPARATE_LRCLIB_BASE__ || "");
+        return injected || "https://lrclib.net";
+    }
+
     function getBackendMode() {
         try {
             const saved = normalizeMode(localStorage.getItem(MODE_STORAGE_KEY) || "");
@@ -64,7 +69,7 @@
         const injected = normalizeMode(window.__VOCAL_SEPARATE_BACKEND_MODE__ || "");
         if (injected) return injected;
         const base = getApiBase();
-        if (base && /\.hf\.space(?:\/|$)/i.test(base)) {
+        if (base && (/\.hf\.space(?:\/|$)/i.test(base) || base === "/hf")) {
             return "gradio";
         }
         return "flask";
@@ -94,13 +99,25 @@
     function resolveGradioFileUrl(fileObj) {
         if (!fileObj) return "";
         const base = getApiBase();
+        const rewriteIfProxied = (rawUrl) => {
+            if (!rawUrl || !base) return rawUrl;
+            try {
+                const parsed = new URL(rawUrl, window.location.origin);
+                if (/\.hf\.space$/i.test(parsed.hostname) && !/\.hf\.space(?:\/|$)/i.test(base)) {
+                    return `${base}${parsed.pathname}${parsed.search}`;
+                }
+            } catch {
+                // fall through to raw URL
+            }
+            return rawUrl;
+        };
         if (typeof fileObj === "string") {
-            if (/^https?:\/\//i.test(fileObj)) return fileObj;
+            if (/^https?:\/\//i.test(fileObj)) return rewriteIfProxied(fileObj);
             if (fileObj.startsWith("/gradio_api/")) return `${base}${fileObj}`;
             return `${base}/gradio_api/file=${fileObj}`;
         }
         if (fileObj.url) {
-            if (/^https?:\/\//i.test(fileObj.url)) return fileObj.url;
+            if (/^https?:\/\//i.test(fileObj.url)) return rewriteIfProxied(fileObj.url);
             return `${base}${fileObj.url.startsWith("/") ? "" : "/"}${fileObj.url}`;
         }
         if (fileObj.path) {
@@ -356,6 +373,7 @@
     window.VocalSeparateConfig = {
         getApiBase,
         setApiBase,
+        getLrclibBase,
         getBackendMode,
         isGradioMode,
         apiUrl,

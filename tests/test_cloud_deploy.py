@@ -236,6 +236,47 @@ class CloudDeployTests(unittest.TestCase):
         self.assertNotIn("{{", rendered)
         self.assertNotIn("{%", rendered)
 
+    def test_build_pages_github_and_cloudflare_targets(self) -> None:
+        from scripts.build_pages import build_pages
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_out = Path(tmp) / "gh"
+            build_pages(target="github", output_dir=gh_out)
+            gh_html = (gh_out / "index.html").read_text(encoding="utf-8")
+            gh_cfg = (gh_out / "static" / "js" / "config.js").read_text(encoding="utf-8")
+            self.assertNotIn("{{", gh_html)
+            self.assertNotIn("{%", gh_html)
+            self.assertIn("./static/js/config.js", gh_html)
+            self.assertTrue((gh_out / ".nojekyll").is_file())
+            self.assertIn(
+                'window.__VOCAL_SEPARATE_DEFAULT_API_BASE__ = "https://aclouditation-vocal-separate-gpu.hf.space";',
+                gh_cfg,
+            )
+            self.assertIn('window.__VOCAL_SEPARATE_BACKEND_MODE__ = "gradio";', gh_cfg)
+            self.assertIn('window.__VOCAL_SEPARATE_LRCLIB_BASE__ = "https://lrclib.net";', gh_cfg)
+
+            cf_out = Path(tmp) / "cf"
+            build_pages(target="cloudflare", output_dir=cf_out)
+            cf_html = (cf_out / "index.html").read_text(encoding="utf-8")
+            cf_cfg = (cf_out / "static" / "js" / "config.js").read_text(encoding="utf-8")
+            self.assertNotIn("{{", cf_html)
+            self.assertNotIn("{%", cf_html)
+            self.assertFalse((cf_out / ".nojekyll").exists())
+            self.assertIn('window.__VOCAL_SEPARATE_DEFAULT_API_BASE__ = "/hf";', cf_cfg)
+            self.assertIn('window.__VOCAL_SEPARATE_BACKEND_MODE__ = "gradio";', cf_cfg)
+            self.assertIn('window.__VOCAL_SEPARATE_LRCLIB_BASE__ = "/lrclib";', cf_cfg)
+
+    def test_cloudflare_functions_present_and_restricted(self) -> None:
+        hf_fn = (ROOT / "functions" / "hf" / "[[path]].js").read_text(encoding="utf-8")
+        self.assertIn("ALLOWED_PREFIXES", hf_fn)
+        self.assertIn("/gradio_api/", hf_fn)
+        self.assertIn("text/event-stream", hf_fn)
+        self.assertIn("https://aclouditation-vocal-separate-gpu.hf.space", hf_fn)
+
+        lrc_fn = (ROOT / "functions" / "lrclib" / "[[path]].js").read_text(encoding="utf-8")
+        self.assertIn("https://lrclib.net", lrc_fn)
+        self.assertIn("/api/search", lrc_fn)
+
 
 if __name__ == "__main__":
     unittest.main()

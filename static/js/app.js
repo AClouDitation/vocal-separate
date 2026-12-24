@@ -1783,7 +1783,8 @@
 
     async function queryLrclibDirect(query, duration) {
         const params = new URLSearchParams({ q: query });
-        const resp = await fetch(`https://lrclib.net/api/search?${params.toString()}`);
+        const lrclibBase = (cfg && cfg.getLrclibBase && cfg.getLrclibBase()) || "https://lrclib.net";
+        const resp = await fetch(`${lrclibBase}/api/search?${params.toString()}`);
         if (!resp.ok) throw new Error(`LRCLIB HTTP ${resp.status}`);
         const rawItems = await resp.json();
         if (!Array.isArray(rawItems)) return [];
