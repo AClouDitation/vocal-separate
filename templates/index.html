@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en-US" data-theme="light">
 <head>
     <meta charset="utf-8">
     <title>Vocal Separate</title>
@@ -19,11 +19,15 @@
     </div>
     <div class="topbar-right">
         {% if cuda %}
-            <span class="hw-pill cuda" id="hwPill"><span class="hw-dot"></span>{{ hardware_label or 'CUDA GPU • FP16' }}</span>
+            <span class="hw-pill cuda" id="hwPill"><span class="hw-dot"></span><span id="hwPillText" data-i18n="hw.cuda">{{ hardware_label or 'CUDA GPU • FP16' }}</span></span>
         {% else %}
-            <span class="hw-pill cpu" id="hwPill"><span class="hw-dot"></span>{{ hardware_label or 'CPU Mode' }}</span>
+            <span class="hw-pill cpu" id="hwPill"><span class="hw-dot"></span><span id="hwPillText" data-i18n="hw.cpu">{{ hardware_label or 'CPU Mode' }}</span></span>
         {% endif %}
-        <button type="button" class="icon-btn" id="themeToggle" title="Toggle light / dark theme" aria-label="Toggle theme">
+        <div class="lang-switch" id="langSwitch" role="group" data-i18n-aria="topbar.languageAria" aria-label="Language">
+            <button type="button" class="lang-btn active" data-lang="en-US" aria-pressed="true">EN</button>
+            <button type="button" class="lang-btn" data-lang="zh-CN" aria-pressed="false">中文</button>
+        </div>
+        <button type="button" class="icon-btn" id="themeToggle" data-i18n-title="topbar.toggleTheme" title="Toggle light / dark theme" aria-label="Toggle theme">
             <svg id="themeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
             </svg>
@@ -45,11 +49,11 @@
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
                     </svg>
-                    New Separation
+                    <span data-i18n="upload.cardTitle">New Separation</span>
                 </div>
                 <div class="mode-switch" role="tablist" aria-label="Separation mode">
-                    <button type="button" class="mode-btn active" data-mode="single" role="tab" aria-selected="true">Single File</button>
-                    <button type="button" class="mode-btn" data-mode="batch" role="tab" aria-selected="false">Batch Mode</button>
+                    <button type="button" class="mode-btn active" data-mode="single" role="tab" aria-selected="true" data-i18n="upload.modeSingle">Single File</button>
+                    <button type="button" class="mode-btn" data-mode="batch" role="tab" aria-selected="false" data-i18n="upload.modeBatch">Batch Mode</button>
                 </div>
             </div>
             <div class="card-body">
@@ -60,8 +64,8 @@
                             <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
                         </svg>
                     </div>
-                    <div class="dropzone-title" id="dropzoneTitle">Drop an audio or video file here, or click to browse</div>
-                    <div class="dropzone-sub" id="dropzoneSub">Drop multiple files at once to switch to Batch Mode automatically</div>
+                    <div class="dropzone-title" id="dropzoneTitle" data-i18n="upload.dropSingleTitle">Drop an audio or video file here, or click to browse</div>
+                    <div class="dropzone-sub" id="dropzoneSub" data-i18n="upload.dropSingleSub">Drop multiple files at once to switch to Batch Mode automatically</div>
                     <div class="format-tags">
                         <span class="format-tag">WAV</span>
                         <span class="format-tag">MP3</span>
@@ -75,21 +79,21 @@
                 </div>
 
                 <div id="youtubeSection">
-                    <div class="yt-divider"><span>or download MP3 from YouTube</span></div>
+                    <div class="yt-divider"><span data-i18n="upload.ytDivider">or download MP3 from YouTube</span></div>
                     <form class="yt-form" id="youtubeForm">
                         <div class="yt-input-wrap">
                             <svg class="yt-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                                 <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/>
                             </svg>
-                            <input type="url" class="yt-input" id="youtubeUrlInput" placeholder="Paste YouTube link (youtube.com/watch?v=... or youtu.be/...)" autocomplete="off">
+                            <input type="url" class="yt-input" id="youtubeUrlInput" data-i18n-placeholder="upload.ytPlaceholder" placeholder="Paste YouTube link (youtube.com/watch?v=... or youtu.be/...)" autocomplete="off">
                         </div>
-                        <button type="submit" class="icon-btn yt-btn" id="youtubeDownloadBtn">Download MP3</button>
+                        <button type="submit" class="icon-btn yt-btn" id="youtubeDownloadBtn" data-i18n="upload.ytDownloadBtn">Download MP3</button>
                     </form>
                 </div>
 
                 <div class="upload-progress" id="uploadProgress">
                     <div class="progress-meta">
-                        <span id="uploadStatusText">Uploading...</span>
+                        <span id="uploadStatusText" data-i18n="upload.uploading">Uploading...</span>
                         <span id="uploadPctText">0%</span>
                     </div>
                     <div class="progress-track">
@@ -107,17 +111,17 @@
                             </div>
                             <div class="file-info-text">
                                 <div class="file-name" id="uploadedFileName"></div>
-                                <div class="file-status" id="uploadedFileMsg">Ready to separate</div>
+                                <div class="file-status" id="uploadedFileMsg" data-i18n="upload.readyToSeparate">Ready to separate</div>
                             </div>
                         </div>
                         <div class="uploaded-actions">
-                            <a class="icon-btn" id="downloadMp3Btn" href="#" download style="display:none" title="Download extracted MP3">
+                            <a class="icon-btn" id="downloadMp3Btn" href="#" download style="display:none" data-i18n-title="upload.downloadMp3Title" title="Download extracted MP3">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
                                 </svg>
-                                Download MP3
+                                <span data-i18n="upload.downloadMp3">Download MP3</span>
                             </a>
-                            <button type="button" class="icon-btn" id="changeFileBtn">Replace file</button>
+                            <button type="button" class="icon-btn" id="changeFileBtn" data-i18n="upload.replaceFile">Replace file</button>
                         </div>
                     </div>
                     <audio id="previewAudio" controls preload="metadata"></audio>
@@ -125,22 +129,22 @@
 
                 <div class="batch-queue" id="batchQueue">
                     <div class="batch-queue-head">
-                        <span id="batchQueueSummary">0 files queued</span>
+                        <span id="batchQueueSummary" data-i18n="batch.queued">0 files queued</span>
                         <div class="batch-queue-actions">
-                            <button type="button" class="batch-mini-btn" id="batchAddMoreBtn">+ Add Files</button>
-                            <button type="button" class="batch-mini-btn" id="batchClearBtn">Clear</button>
+                            <button type="button" class="batch-mini-btn" id="batchAddMoreBtn" data-i18n="batch.addMore">+ Add Files</button>
+                            <button type="button" class="batch-mini-btn" id="batchClearBtn" data-i18n="batch.clear">Clear</button>
                         </div>
                     </div>
                     <div class="batch-list" id="batchList"></div>
                 </div>
 
                 <div class="section-row">
-                    <div class="section-label">Separation Model</div>
+                    <div class="section-label" data-i18n="model.sectionLabel">Separation Model</div>
                     <div class="quality-group">
-                        <span class="quality-hint" id="qualityHint">Max quality (overlap 4 / 2 shifts)</span>
+                        <span class="quality-hint" id="qualityHint" data-i18n="model.qualityMaxHint">Max quality (overlap 4 / 2 shifts)</span>
                         <div class="mode-switch" role="group" aria-label="Speed vs quality">
-                            <button type="button" class="mode-btn quality-btn active" data-quality="quality" aria-pressed="true">High Quality</button>
-                            <button type="button" class="mode-btn quality-btn" data-quality="fast" aria-pressed="false">Fast (2&times;)</button>
+                            <button type="button" class="mode-btn quality-btn active" data-quality="quality" aria-pressed="true" data-i18n="model.qualityHigh">High Quality</button>
+                            <button type="button" class="mode-btn quality-btn" data-quality="fast" aria-pressed="false" data-i18n="model.qualityFast">Fast (2&times;)</button>
                         </div>
                     </div>
                 </div>
@@ -148,41 +152,41 @@
                 <div class="model-grid" role="radiogroup" aria-label="Separation model">
                     <button type="button" class="model-option selected" data-model="2stems" aria-checked="true" role="radio">
                         <div class="model-head">
-                            <span class="model-name">2 Stems</span>
-                            <span class="model-tag">Recommended</span>
+                            <span class="model-name" data-i18n="model.2stemsName">2 Stems</span>
+                            <span class="model-tag" data-i18n="model.2stemsTag">Recommended</span>
                         </div>
-                        <div class="model-stems">Vocals &bull; Accompaniment<br><span class="model-arch">BS-RoFormer</span></div>
-                        <div class="model-status" data-model-status="2stems">Checking...</div>
+                        <div class="model-stems"><span data-i18n="model.2stemsStems">Vocals &bull; Accompaniment</span><br><span class="model-arch">BS-RoFormer</span></div>
+                        <div class="model-status" data-model-status="2stems" data-i18n="model.checking">Checking...</div>
                     </button>
                     <button type="button" class="model-option" data-model="4stems" aria-checked="false" role="radio">
                         <div class="model-head">
-                            <span class="model-name">4 Stems</span>
-                            <span class="model-tag">Band</span>
+                            <span class="model-name" data-i18n="model.4stemsName">4 Stems</span>
+                            <span class="model-tag" data-i18n="model.4stemsTag">Band</span>
                         </div>
-                        <div class="model-stems">Vocals &bull; Drums &bull; Bass &bull; Other<br><span class="model-arch">HTDemucs</span></div>
-                        <div class="model-status" data-model-status="4stems">Checking...</div>
+                        <div class="model-stems"><span data-i18n="model.4stemsStems">Vocals &bull; Drums &bull; Bass &bull; Other</span><br><span class="model-arch">HTDemucs</span></div>
+                        <div class="model-status" data-model-status="4stems" data-i18n="model.checking">Checking...</div>
                     </button>
                     <button type="button" class="model-option" data-model="6stems" aria-checked="false" role="radio">
                         <div class="model-head">
-                            <span class="model-name">6 Stems</span>
-                            <span class="model-tag">Full</span>
+                            <span class="model-name" data-i18n="model.6stemsName">6 Stems</span>
+                            <span class="model-tag" data-i18n="model.6stemsTag">Full</span>
                         </div>
-                        <div class="model-stems">Vocals &bull; Drums &bull; Bass &bull; Guitar &bull; Piano &bull; Other<br><span class="model-arch">HTDemucs 6s</span></div>
-                        <div class="model-status" data-model-status="6stems">Checking...</div>
+                        <div class="model-stems"><span data-i18n="model.6stemsStems">Vocals &bull; Drums &bull; Bass &bull; Guitar &bull; Piano &bull; Other</span><br><span class="model-arch">HTDemucs 6s</span></div>
+                        <div class="model-status" data-model-status="6stems" data-i18n="model.checking">Checking...</div>
                     </button>
                 </div>
 
                 <div class="action-row">
                     <button type="button" class="primary-btn" id="separateBtn" disabled>
                         <span class="spinner" aria-hidden="true"></span>
-                        <span id="separateBtnText">Start Separation</span>
+                        <span id="separateBtnText" data-i18n="action.start">Start Separation</span>
                     </button>
-                    <span class="process-status" id="processStatus">Upload a file to begin</span>
+                    <span class="process-status" id="processStatus" data-i18n="action.uploadToBegin">Upload a file to begin</span>
                 </div>
 
                 <div class="job-progress" id="jobProgress" aria-live="polite">
                     <div class="job-progress-top">
-                        <span class="job-stage" id="jobStage">Starting separation job...</span>
+                        <span class="job-stage" id="jobStage" data-i18n="job.starting">Starting separation job...</span>
                         <span class="job-metrics">
                             <span id="jobElapsed">0:00</span>
                             <span id="jobEta"></span>
@@ -193,9 +197,9 @@
                         <div class="job-bar-fill active" id="jobBarFill"></div>
                     </div>
                     <div class="job-steps">
-                        <span class="job-step" data-step="1"><span class="job-step-dot"></span>1. Load Model</span>
-                        <span class="job-step" data-step="2"><span class="job-step-dot"></span>2. Separate Stems</span>
-                        <span class="job-step" data-step="3"><span class="job-step-dot"></span>3. Save WAVs</span>
+                        <span class="job-step" data-step="1"><span class="job-step-dot"></span><span data-i18n="job.step1">1. Load Model</span></span>
+                        <span class="job-step" data-step="2"><span class="job-step-dot"></span><span data-i18n="job.step2">2. Separate Stems</span></span>
+                        <span class="job-step" data-step="3"><span class="job-step-dot"></span><span data-i18n="job.step3">3. Save WAVs</span></span>
                     </div>
                 </div>
             </div>
@@ -211,17 +215,17 @@
                         <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
                         <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
                     </svg>
-                    Stem Mixer
+                    <span data-i18n="mixer.title">Stem Mixer</span>
                 </div>
                 <div class="preset-bar" id="presetBar">
-                    <button type="button" class="chip-btn" data-preset="all">All Stems</button>
-                    <button type="button" class="chip-btn" data-preset="karaoke">Karaoke</button>
-                    <button type="button" class="chip-btn" data-preset="vocals">Vocals Only</button>
-                    <button type="button" class="icon-btn" id="copyPathBtn" title="Copy output folder path">
+                    <button type="button" class="chip-btn" data-preset="all" data-i18n="mixer.presetAll">All Stems</button>
+                    <button type="button" class="chip-btn" data-preset="karaoke" data-i18n="mixer.presetKaraoke">Karaoke</button>
+                    <button type="button" class="chip-btn" data-preset="vocals" data-i18n="mixer.presetVocals">Vocals Only</button>
+                    <button type="button" class="icon-btn" id="copyPathBtn" data-i18n-title="mixer.copyPathTitle" title="Copy output folder path">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
                         </svg>
-                        Copy Path
+                        <span data-i18n="mixer.copyPath">Copy Path</span>
                     </button>
                 </div>
             </div>
@@ -231,8 +235,8 @@
                     <path d="M3 18v-6a9 9 0 0 1 18 0v6"/>
                     <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
                 </svg>
-                <p>No track loaded</p>
-                <span id="mixerEmptySub">Separate a new file above or pick any track from your Library</span>
+                <p data-i18n="mixer.emptyTitle">No track loaded</p>
+                <span id="mixerEmptySub" data-i18n="mixer.emptySubLocal">Separate a new file above or pick any track from your Library</span>
             </div>
 
             <div class="mixer-active" id="mixerActive">
@@ -246,19 +250,19 @@
 
                     <div class="transport-controls">
                         <div class="transport-left">
-                            <button type="button" class="icon-btn" id="restartBtn" title="Restart (R)" aria-label="Restart">
+                            <button type="button" class="icon-btn" id="restartBtn" data-i18n-title="mixer.restartTitle" title="Restart (R)" aria-label="Restart">
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                                     <polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/>
                                 </svg>
                             </button>
-                            <button type="button" class="icon-btn" id="backBtn" title="Back 5s (Left Arrow)">-5s</button>
-                            <button type="button" class="play-btn" id="playPauseBtn" title="Play / Pause (Space)" aria-label="Play or Pause">
+                            <button type="button" class="icon-btn" id="backBtn" data-i18n-title="mixer.backTitle" title="Back 5s (Left Arrow)">-5s</button>
+                            <button type="button" class="play-btn" id="playPauseBtn" data-i18n-title="mixer.playPauseTitle" title="Play / Pause (Space)" aria-label="Play or Pause">
                                 <svg id="playIcon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                                     <polygon points="6 4 20 12 6 20 6 4"/>
                                 </svg>
                             </button>
-                            <button type="button" class="icon-btn" id="fwdBtn" title="Forward 5s (Right Arrow)">+5s</button>
-                            <button type="button" class="icon-btn" id="loopBtn" title="Toggle Loop" aria-label="Toggle Loop">
+                            <button type="button" class="icon-btn" id="fwdBtn" data-i18n-title="mixer.fwdTitle" title="Forward 5s (Right Arrow)">+5s</button>
+                            <button type="button" class="icon-btn" id="loopBtn" data-i18n-title="mixer.loopTitle" title="Toggle Loop" aria-label="Toggle Loop">
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                     <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
                                     <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
@@ -290,47 +294,47 @@
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
                             </svg>
-                            <span class="lyrics-heading">Lyrics</span>
+                            <span class="lyrics-heading" data-i18n="lyrics.heading">Lyrics</span>
                             <span class="lyrics-meta" id="lyricsMeta"></span>
                             <span class="lyrics-badge" id="lyricsBadge" style="display:none"></span>
                         </div>
                         <div class="lyrics-actions">
-                            <div class="offset-ctrl" id="lyricsOffsetCtrl" style="display:none" title="Adjust lyrics timing offset">
+                            <div class="offset-ctrl" id="lyricsOffsetCtrl" style="display:none" data-i18n-title="lyrics.offsetTitle" title="Adjust lyrics timing offset">
                                 <button type="button" class="batch-mini-btn" id="offsetMinusBtn">-0.5s</button>
                                 <span class="offset-val" id="lyricsOffsetVal">0.0s</span>
                                 <button type="button" class="batch-mini-btn" id="offsetPlusBtn">+0.5s</button>
                             </div>
-                            <button type="button" class="batch-mini-btn" id="lyricsEditBtn" title="Edit raw lyrics (or double-click any line)">Edit</button>
-                            <button type="button" class="batch-mini-btn" id="lyricsCopyBtn" style="display:none">Copy</button>
-                            <button type="button" class="batch-mini-btn" id="lyricsDownloadBtn" style="display:none">Save .lrc</button>
+                            <button type="button" class="batch-mini-btn" id="lyricsEditBtn" data-i18n="lyrics.edit" data-i18n-title="lyrics.editTitle" title="Edit raw lyrics (or double-click any line)">Edit</button>
+                            <button type="button" class="batch-mini-btn" id="lyricsCopyBtn" style="display:none" data-i18n="lyrics.copy">Copy</button>
+                            <button type="button" class="batch-mini-btn" id="lyricsDownloadBtn" style="display:none" data-i18n="lyrics.saveLrc">Save .lrc</button>
                         </div>
                     </div>
 
                     <div class="lyrics-methods-bar">
-                        <span class="lyrics-methods-label">Find via:</span>
-                        <button type="button" class="batch-mini-btn" id="lyricsSearchToggleBtn" title="Search LRCLIB by title or artist">Title Match</button>
-                        <button type="button" class="batch-mini-btn" id="lyricsFingerprintBtn" title="Identify song from audio waveform via Shazam, then fetch synced lyrics">Audio Fingerprint</button>
+                        <span class="lyrics-methods-label" data-i18n="lyrics.findVia">Find via:</span>
+                        <button type="button" class="batch-mini-btn" id="lyricsSearchToggleBtn" data-i18n="lyrics.titleMatch" data-i18n-title="lyrics.titleMatchTitle" title="Search LRCLIB by title or artist">Title Match</button>
+                        <button type="button" class="batch-mini-btn" id="lyricsFingerprintBtn" data-i18n="lyrics.fingerprint" data-i18n-title="lyrics.fingerprintTitle" title="Identify song from audio waveform via Shazam, then fetch synced lyrics">Audio Fingerprint</button>
                         <div class="whisper-controls">
-                            <select class="lyrics-select" id="whisperModelSelect" aria-label="Whisper model size" title="Whisper model size">
+                            <select class="lyrics-select" id="whisperModelSelect" aria-label="Whisper model size" data-i18n-title="lyrics.whisperModelTitle" title="Whisper model size">
                                 <option value="turbo" selected>Whisper: turbo</option>
                                 <option value="medium">Whisper: medium</option>
                                 <option value="small">Whisper: small</option>
                                 <option value="base">Whisper: base</option>
                             </select>
-                            <select class="lyrics-select" id="whisperLangSelect" aria-label="Whisper language" title="Vocal language">
-                                <option value="" selected>Auto lang</option>
-                                <option value="zh">Chinese</option>
-                                <option value="en">English</option>
-                                <option value="ja">Japanese</option>
-                                <option value="ko">Korean</option>
+                            <select class="lyrics-select" id="whisperLangSelect" aria-label="Whisper language" data-i18n-title="lyrics.whisperLangTitle" title="Vocal language">
+                                <option value="" selected data-i18n="lyrics.whisperAutoLang">Auto lang</option>
+                                <option value="zh" data-i18n="lyrics.langZh">Chinese</option>
+                                <option value="en" data-i18n="lyrics.langEn">English</option>
+                                <option value="ja" data-i18n="lyrics.langJa">Japanese</option>
+                                <option value="ko" data-i18n="lyrics.langKo">Korean</option>
                             </select>
-                            <button type="button" class="batch-mini-btn" id="lyricsWhisperBtn" title="Transcribe vocals.wav locally with Whisper">Local Whisper</button>
+                            <button type="button" class="batch-mini-btn" id="lyricsWhisperBtn" data-i18n="lyrics.localWhisper" data-i18n-title="lyrics.localWhisperTitle" title="Transcribe vocals.wav with Whisper">Local Whisper</button>
                         </div>
                     </div>
 
                     <div class="lyrics-busy-bar" id="lyricsBusyBar">
                         <div class="lyrics-busy-top">
-                            <span id="lyricsBusyStage">Working...</span>
+                            <span id="lyricsBusyStage" data-i18n="lyrics.working">Working...</span>
                             <span id="lyricsBusyPct"></span>
                         </div>
                         <div class="batch-mini-bar">
@@ -340,23 +344,23 @@
 
                     <div class="lyrics-search-box" id="lyricsSearchBox">
                         <form class="lyrics-search-form" id="lyricsSearchForm">
-                            <input type="text" class="lyrics-search-input" id="lyricsQueryInput" placeholder="Search song title or artist...">
-                            <button type="submit" class="batch-mini-btn play" id="lyricsSearchSubmit">Find Lyrics</button>
+                            <input type="text" class="lyrics-search-input" id="lyricsQueryInput" data-i18n-placeholder="lyrics.searchPlaceholder" placeholder="Search song title or artist...">
+                            <button type="submit" class="batch-mini-btn play" id="lyricsSearchSubmit" data-i18n="lyrics.findBtn">Find Lyrics</button>
                         </form>
                         <div class="lyrics-candidates" id="lyricsCandidates"></div>
                     </div>
 
                     <div class="lyrics-viewport" id="lyricsViewport">
-                        <div class="lyrics-placeholder">Loading lyrics...</div>
+                        <div class="lyrics-placeholder" data-i18n="lyrics.loading">Loading lyrics...</div>
                     </div>
                 </div>
 
                 <div class="shortcuts-bar">
-                    <span><kbd>Space</kbd> Play / Pause</span>
-                    <span><kbd>&larr;</kbd><kbd>&rarr;</kbd> Seek &plusmn;5s</span>
-                    <span><kbd>R</kbd> Restart</span>
-                    <span><kbd>1</kbd>&ndash;<kbd>6</kbd> Solo stem</span>
-                    <span><kbd>Dbl-click</kbd> Edit lyrics</span>
+                    <span><kbd>Space</kbd> <span data-i18n="shortcuts.playPause">Play / Pause</span></span>
+                    <span><kbd>&larr;</kbd><kbd>&rarr;</kbd> <span data-i18n="shortcuts.seek">Seek &plusmn;5s</span></span>
+                    <span><kbd>R</kbd> <span data-i18n="shortcuts.restart">Restart</span></span>
+                    <span><kbd>1</kbd>&ndash;<kbd>6</kbd> <span data-i18n="shortcuts.solo">Solo stem</span></span>
+                    <span><kbd data-i18n="shortcuts.dblClick">Dbl-click</kbd> <span data-i18n="shortcuts.editLyrics">Edit lyrics</span></span>
                 </div>
             </div>
         </section>
@@ -369,7 +373,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
                 </svg>
-                Library
+                <span data-i18n="library.title">Library</span>
             </div>
             <span class="count-badge" id="libraryCount">0</span>
         </div>
@@ -377,10 +381,10 @@
             <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
             </svg>
-            <input type="text" class="search-input" id="librarySearch" placeholder="Search separated tracks...">
+            <input type="text" class="search-input" id="librarySearch" data-i18n-placeholder="library.searchPlaceholder" placeholder="Search separated tracks...">
         </div>
         <div class="library-list" id="libraryList">
-            <div class="library-empty">Loading library...</div>
+            <div class="library-empty" data-i18n="library.loading">Loading library...</div>
         </div>
     </aside>
 </main>
@@ -388,20 +392,21 @@
 <footer class="legal-footer" id="legalFooter" aria-label="Legal Disclaimer">
     <details class="legal-footer-inner">
         <summary class="legal-footer-summary">
-            <span class="legal-footer-title">Disclaimer &amp; Legal Notice</span>
-            <span class="legal-footer-meta">MITNC-1.0 &middot; Click to expand</span>
+            <span class="legal-footer-title" data-i18n="disclaimer.title">Disclaimer &amp; Legal Notice</span>
+            <span class="legal-footer-meta" data-i18n="disclaimer.meta">MITNC-1.0 &middot; Click to expand</span>
         </summary>
         <div class="legal-footer-body">
-            <p><strong>Personal &amp; Educational Use Only:</strong> Vocal Separate is provided solely for personal music practice, study, and research. Output quality depends on the source recording and open-source separation/transcription models.</p>
-            <p><strong>User Content &amp; Copyright:</strong> You are solely responsible for all audio, video, or YouTube URLs you upload, import, separate, or transcribe. By using this tool, you represent that you own or hold all necessary rights and permissions to process the content and will comply with all applicable copyright laws and third-party terms of service.</p>
-            <p><strong>No Warranty &amp; Limitation of Liability:</strong> This software is provided &ldquo;AS IS&rdquo; without warranty of any kind, express or implied. Third-party services and models (including Hugging Face Spaces, LRCLIB, Shazam, OpenAI Whisper, and yt-dlp) may change or produce inaccurate outputs. To the maximum extent permitted by law, the authors and operators disclaim all liability for any loss or claim arising from use of this application.</p>
-            <p class="legal-footer-license">Licensed under the MIT + NO CLAUDE License (MITNC-1.0 &middot; LicenseRef-MITNC-1.0) — see <code>LICENSE</code> for details.</p>
+            <p data-i18n-html="disclaimer.personalHtml"><strong>Personal &amp; Educational Use Only:</strong> Vocal Separate is provided solely for personal music practice, study, and research. Output quality depends on the source recording and open-source separation/transcription models.</p>
+            <p data-i18n-html="disclaimer.copyrightHtml"><strong>User Content &amp; Copyright:</strong> You are solely responsible for all audio, video, or YouTube URLs you upload, import, separate, or transcribe. By using this tool, you represent that you own or hold all necessary rights and permissions to process the content and will comply with all applicable copyright laws and third-party terms of service.</p>
+            <p data-i18n-html="disclaimer.liabilityHtml"><strong>No Warranty &amp; Limitation of Liability:</strong> This software is provided &ldquo;AS IS&rdquo; without warranty of any kind, express or implied. Third-party services and models (including Hugging Face Spaces, LRCLIB, Shazam, OpenAI Whisper, and yt-dlp) may change or produce inaccurate outputs. To the maximum extent permitted by law, the authors and operators disclaim all liability for any loss or claim arising from use of this application.</p>
+            <p class="legal-footer-license" data-i18n-html="disclaimer.licenseHtml">Licensed under the MIT + NO CLAUDE License (MITNC-1.0 &middot; LicenseRef-MITNC-1.0) — see <code>LICENSE</code> for details.</p>
         </div>
     </details>
 </footer>
 
 <div class="toast" id="toast"></div>
 <script src="/static/js/config.js" defer></script>
+<script src="/static/js/i18n.js" defer></script>
 <script src="/static/js/app.js" defer></script>
 </body>
 </html>

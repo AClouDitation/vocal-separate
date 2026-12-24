@@ -59,7 +59,7 @@ jobs:
           html = html.replace("{{ version }}", version)
           html = re.sub(
               r"\{%\s*if\s+cuda\s*%\}.*?\{%\s*endif\s*%\}",
-              '<span class="hw-pill cpu" id="hwPill"><span class="hw-dot"></span>Connecting...</span>',
+              '<span class="hw-pill cpu" id="hwPill"><span class="hw-dot"></span><span id="hwPillText" data-i18n="hw.connecting">Connecting...</span></span>',
               html,
               flags=re.DOTALL,
           )

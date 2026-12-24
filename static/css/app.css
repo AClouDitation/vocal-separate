@@ -61,7 +61,8 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 
-button, input {
+button,
+input {
     font-family: inherit;
     color: inherit;
 }
@@ -455,8 +456,13 @@ button, input {
 }
 
 @keyframes slide-indeterminate {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(300%); }
+    0% {
+        transform: translateX(-100%);
+    }
+
+    100% {
+        transform: translateX(300%);
+    }
 }
 
 /* Uploaded File Preview */
@@ -898,7 +904,9 @@ button, input {
 }
 
 @keyframes spin {
-    to { transform: rotate(360deg); }
+    to {
+        transform: rotate(360deg);
+    }
 }
 
 .process-status {
@@ -971,12 +979,10 @@ button, input {
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(
-        90deg,
-        transparent 0%,
-        rgba(255, 255, 255, 0.28) 50%,
-        transparent 100%
-    );
+    background: linear-gradient(90deg,
+            transparent 0%,
+            rgba(255, 255, 255, 0.28) 50%,
+            transparent 100%);
     animation: job-shimmer 1.4s infinite linear;
 }
 
@@ -989,8 +995,13 @@ button, input {
 }
 
 @keyframes job-shimmer {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(100%); }
+    0% {
+        transform: translateX(-100%);
+    }
+
+    100% {
+        transform: translateX(100%);
+    }
 }
 
 .job-steps {
@@ -1875,6 +1886,39 @@ kbd {
 .lyrics-raw-btns {
     display: flex;
     gap: 6px;
+}
+
+/* Language Switcher (EN | 中文) */
+.lang-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    gap: 2px;
+}
+
+.lang-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    line-height: 1;
+    transition: background 0.15s, color 0.15s;
+}
+
+.lang-btn:hover {
+    color: var(--text);
+}
+
+.lang-btn.active {
+    background: var(--accent);
+    color: #fff;
 }
 
 /* Single-column Cloud Layout (Library hidden) */

@@ -1,6 +1,10 @@
 (() => {
     const cfg = window.VocalSeparateConfig || null;
     const cacheDb = window.VocalSeparateCache || null;
+    const i18n = window.VocalSeparateI18n || null;
+    const t = (key, params) => (i18n ? i18n.t(key, params) : key);
+    const stemLabel = (name) => (i18n ? i18n.stemLabel(name) : name);
+    const fileUnit = (n) => (n === 1 ? t("upload.fileUnitSingular") : t("upload.fileUnitPlural"));
     const isGradio = () => Boolean(cfg && cfg.isGradioMode && cfg.isGradioMode());
     const apiUrl = (path) => (cfg ? cfg.apiUrl(path) : path);
     const downloadUrl = (path, filename) => (cfg ? cfg.downloadUrl(path, filename) : path);
@@ -52,12 +56,25 @@
         lyricsActiveIdx: -1,
         lyricsCandidates: [],
         lyricsReqToken: 0,
-        isEditingLyrics: false
+        isEditingLyrics: false,
+        hwState: null // { isGpu, key, raw }
     };
 
     const $ = (id) => document.getElementById(id);
     const dropzone = $("dropzone");
     const fileInput = $("fileInput");
+
+    if (i18n) {
+        i18n.applyDom(document);
+        const langSwitch = $("langSwitch");
+        if (langSwitch) {
+            langSwitch.addEventListener("click", (e) => {
+                const btn = e.target.closest(".lang-btn[data-lang]");
+                if (!btn) return;
+                i18n.setLocale(btn.dataset.lang);
+            });
+        }
+    }
 
     // Theme
     const savedTheme = localStorage.getItem("vs-theme") || "light";
@@ -125,8 +142,8 @@
             b.setAttribute("aria-pressed", String(active));
         });
         $("qualityHint").textContent = state.quality === "fast"
-            ? "~2× faster (overlap 2 / 1 shift)"
-            : "Max quality (overlap 4 / 2 shifts)";
+            ? t("model.qualityFastHint")
+            : t("model.qualityMaxHint");
     }
 
     applyQuality(state.quality);
@@ -148,8 +165,8 @@
             b.setAttribute("aria-selected", String(active));
         });
         if (nextMode === "batch") {
-            $("dropzoneTitle").textContent = "Drop multiple audio or video files here, or click to add files";
-            $("dropzoneSub").textContent = "Uploads convert in parallel and the model loads once for the whole batch";
+            $("dropzoneTitle").textContent = t("upload.dropBatchTitle");
+            $("dropzoneSub").textContent = t("upload.dropBatchSub");
             $("uploadedFile").classList.remove("show");
             if (state.uploadedWav && !state.batchItems.some((it) => it.wavName === state.uploadedWav)) {
                 state.batchItems.push({
@@ -158,15 +175,15 @@
                     wavName: state.uploadedWav,
                     status: "ready",
                     progress: 100,
-                    stage: "Ready",
+                    stage: t("batch.statusReady"),
                     result: null,
                     error: null
                 });
             }
             renderBatchQueue();
         } else {
-            $("dropzoneTitle").textContent = "Drop an audio or video file here, or click to browse";
-            $("dropzoneSub").textContent = "Drop multiple files at once to switch to Batch Mode automatically";
+            $("dropzoneTitle").textContent = t("upload.dropSingleTitle");
+            $("dropzoneSub").textContent = t("upload.dropSingleSub");
             $("batchQueue").classList.remove("show");
             $("uploadedFile").classList.toggle("show", Boolean(state.uploadedWav));
         }
@@ -228,7 +245,7 @@
         if (state.isUploading || state.isProcessing) return;
         if (files.length > 1 && state.mode === "single") {
             setMode("batch");
-            showToast(`Switched to Batch Mode (${files.length} files)`);
+            showToast(t("upload.switchedBatch", { count: files.length }));
         }
         if (state.mode === "batch") {
             uploadBatchFiles(files);
@@ -254,7 +271,7 @@
             if (onProgress) onProgress(100);
             return Promise.resolve({
                 code: 0,
-                msg: "Loaded in browser • Will upload when separation starts",
+                msg: t("upload.loadedInBrowser"),
                 data: file.name,
                 previewUrl
             });
@@ -297,7 +314,7 @@
         progWrap.classList.add("show");
         progFill.classList.remove("indeterminate");
         progFill.style.width = "0%";
-        statusText.textContent = `Uploading ${file.name}...`;
+        statusText.textContent = t("upload.uploadingFile", { name: file.name });
         pctText.textContent = "0%";
 
         try {
@@ -305,21 +322,21 @@
                 progFill.style.width = `${pct}%`;
                 pctText.textContent = `${pct}%`;
                 if (pct >= 100) {
-                    statusText.textContent = "Preparing WAV audio...";
+                    statusText.textContent = t("upload.preparingWav");
                     pctText.textContent = "";
                     progFill.classList.add("indeterminate");
                 }
             });
             state.uploadedWav = res.data;
             $("uploadedFileName").textContent = res.data;
-            $("uploadedFileMsg").textContent = res.msg || "Ready to separate";
+            $("uploadedFileMsg").textContent = res.msg || t("upload.readyToSeparate");
             $("downloadMp3Btn").style.display = "none";
             $("previewAudio").src = res.previewUrl || apiUrl(`/static/tmp/${encodeURIComponent(res.data)}`);
             $("uploadedFile").classList.add("show");
-            $("processStatus").textContent = "Ready to separate";
-            showToast("File uploaded");
+            $("processStatus").textContent = t("upload.readyToSeparate");
+            showToast(t("upload.fileUploaded"));
         } catch (err) {
-            showAlert(err.message || "Upload failed");
+            showAlert(err.message || t("upload.uploadFailed"));
         } finally {
             state.isUploading = false;
             progWrap.classList.remove("show");
@@ -349,18 +366,18 @@
         progWrap.classList.add("show");
         progFill.classList.remove("indeterminate");
         progFill.style.width = "4%";
-        statusText.textContent = "Connecting to YouTube...";
+        statusText.textContent = t("upload.ytConnecting");
         pctText.textContent = "4%";
 
         try {
             if (isGradio()) {
                 progFill.classList.add("indeterminate");
-                statusText.textContent = "Downloading MP3 on HF Space...";
+                statusText.textContent = t("upload.ytDownloadingCloud");
                 pctText.textContent = "";
                 const [mp3FileData, metaJsonStr] = await cfg.gradioCall("download_youtube", [url]);
                 const meta = typeof metaJsonStr === "string" ? JSON.parse(metaJsonStr) : (metaJsonStr || {});
                 if (meta.code !== 0 || !mp3FileData) {
-                    throw new Error(meta.msg || "YouTube download failed on HF Space.");
+                    throw new Error(meta.msg || t("upload.ytFailed"));
                 }
                 const mp3Url = cfg.resolveGradioFileUrl(mp3FileData);
                 const mp3Name = meta.mp3_name || mp3FileData?.orig_name || "youtube_audio.mp3";
@@ -381,26 +398,26 @@
                             mp3Name,
                             status: "ready",
                             progress: 100,
-                            stage: "Ready",
+                            stage: t("batch.statusReady"),
                             result: null,
                             error: null
                         });
                     }
                     renderBatchQueue();
-                    showToast(`Downloaded "${title}.mp3" to batch`);
+                    showToast(t("upload.ytDownloadedBatch", { title }));
                 } else {
                     state.uploadedWav = mp3Name;
                     $("uploadedFileName").textContent = mp3Name;
                     $("uploadedFileMsg").textContent = meta.uploader
-                        ? `From YouTube (${meta.uploader}) • Ready to separate`
-                        : "Downloaded from YouTube • Ready to separate";
+                        ? t("upload.ytFromUploader", { uploader: meta.uploader })
+                        : t("upload.ytFromGeneric");
                     const dlBtn = $("downloadMp3Btn");
                     dlBtn.href = mp3Url;
                     dlBtn.download = mp3Name;
                     dlBtn.style.display = "";
                     $("previewAudio").src = mp3Url;
                     $("uploadedFile").classList.add("show");
-                    showToast(`Downloaded "${title}.mp3"`);
+                    showToast(t("upload.ytDownloaded", { title }));
                 }
             } else {
                 const createResp = await fetch(apiUrl("/youtube"), {
@@ -410,7 +427,7 @@
                 });
                 const created = await createResp.json();
                 if (created.code !== 0) {
-                    throw new Error(created.msg || "Could not start YouTube download.");
+                    throw new Error(created.msg || t("upload.ytFailed"));
                 }
 
                 const jobId = created.job_id;
@@ -419,16 +436,16 @@
                     const pollResp = await fetch(apiUrl(`/jobs/${encodeURIComponent(jobId)}`));
                     const job = await pollResp.json();
                     if (job.code !== 0) {
-                        throw new Error(job.msg || "Lost connection to YouTube download job.");
+                        throw new Error(job.msg || t("upload.ytFailed"));
                     }
 
                     const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
                     progFill.style.width = `${pct}%`;
-                    statusText.textContent = job.stage || "Downloading...";
+                    statusText.textContent = job.stage || t("upload.ytDownloading");
                     pctText.textContent = `${pct}%`;
 
                     if (job.status === "error") {
-                        throw new Error(job.error || "YouTube download failed.");
+                        throw new Error(job.error || t("upload.ytFailed"));
                     }
                     if (job.status === "done") {
                         const res = job.result;
@@ -443,33 +460,33 @@
                                     mp3Name: res.mp3_name,
                                     status: "ready",
                                     progress: 100,
-                                    stage: "Ready",
+                                    stage: t("batch.statusReady"),
                                     result: null,
                                     error: null
                                 });
                             }
                             renderBatchQueue();
-                            showToast(`Downloaded "${res.title}.mp3" to batch`);
+                            showToast(t("upload.ytDownloadedBatch", { title: res.title }));
                         } else {
                             state.uploadedWav = res.wav_name;
                             $("uploadedFileName").textContent = res.mp3_name;
                             $("uploadedFileMsg").textContent = res.uploader
-                                ? `From YouTube (${res.uploader}) • Ready to separate`
-                                : "Downloaded from YouTube • Ready to separate";
+                                ? t("upload.ytFromUploader", { uploader: res.uploader })
+                                : t("upload.ytFromGeneric");
                             const dlBtn = $("downloadMp3Btn");
                             dlBtn.href = downloadUrl(res.mp3_url, res.mp3_name);
                             dlBtn.download = res.mp3_name;
                             dlBtn.style.display = "";
                             $("previewAudio").src = apiUrl(res.mp3_url);
                             $("uploadedFile").classList.add("show");
-                            showToast(`Downloaded "${res.title}.mp3"`);
+                            showToast(t("upload.ytDownloaded", { title: res.title }));
                         }
                         break;
                     }
                 }
             }
         } catch (err) {
-            showAlert(err.message || "YouTube download failed.");
+            showAlert(err.message || t("upload.ytFailed"));
         } finally {
             state.isUploading = false;
             progWrap.classList.remove("show");
@@ -494,7 +511,7 @@
                 wavName: "",
                 status: "uploading",
                 progress: 0,
-                stage: "Queued to upload...",
+                stage: t("batch.statusQueuedUpload"),
                 result: null,
                 error: null
             };
@@ -509,23 +526,23 @@
         async function worker() {
             while (cursor < queued.length) {
                 const { item, file } = queued[cursor++];
-                item.stage = "Uploading 0%";
+                item.stage = t("batch.statusUploading", { pct: 0 });
                 renderBatchQueue();
                 try {
                     const res = await sendUploadXhr(file, (pct) => {
                         item.progress = pct;
-                        item.stage = pct >= 100 ? "Converting to WAV..." : `Uploading ${pct}%`;
+                        item.stage = pct >= 100 ? t("batch.statusConverting") : t("batch.statusUploading", { pct });
                         renderBatchQueue();
                     });
                     item.wavName = res.data;
                     item.status = "ready";
                     item.progress = 100;
-                    item.stage = "Ready";
+                    item.stage = t("batch.statusReady");
                     uploadedCount++;
                 } catch (err) {
                     item.status = "error";
-                    item.stage = "Upload failed";
-                    item.error = err.message || "Upload failed";
+                    item.stage = t("upload.uploadFailed");
+                    item.error = err.message || t("upload.uploadFailed");
                 }
                 renderBatchQueue();
             }
@@ -537,7 +554,7 @@
         state.isUploading = false;
         updateActionState();
         if (uploadedCount > 0) {
-            showToast(`Added ${uploadedCount} file${uploadedCount > 1 ? "s" : ""} to batch`);
+            showToast(t("upload.addedBatch", { count: uploadedCount, unit: fileUnit(uploadedCount) }));
         }
     }
 
@@ -551,9 +568,9 @@
 
         const readyCount = state.batchItems.filter((it) => it.status === "ready").length;
         const doneCount = state.batchItems.filter((it) => it.status === "done").length;
-        const parts = [`${state.batchItems.length} file${state.batchItems.length === 1 ? "" : "s"}`];
-        if (doneCount > 0) parts.push(`${doneCount} done`);
-        else if (readyCount > 0) parts.push(`${readyCount} ready`);
+        const parts = [t("batch.filesCount", { count: state.batchItems.length, unit: fileUnit(state.batchItems.length) })];
+        if (doneCount > 0) parts.push(t("batch.doneCount", { count: doneCount }));
+        else if (readyCount > 0) parts.push(t("batch.readyCount", { count: readyCount }));
         $("batchQueueSummary").textContent = parts.join(" • ");
 
         $("batchAddMoreBtn").disabled = state.isUploading || state.isProcessing;
@@ -573,9 +590,9 @@
                         <span class="batch-file-name" title="${escapeHtml(titleText)}">${escapeHtml(it.wavName || it.origName)}</span>
                         <div class="batch-row-right">
                             <span class="batch-pill ${pillClass}">${escapeHtml(it.stage)}</span>
-                            ${it.mp3Url ? `<a class="batch-mini-btn" href="${escapeHtml(downloadUrl(it.mp3Url, it.mp3Name || it.origName))}" download="${escapeHtml(it.mp3Name || it.origName)}" style="text-decoration:none" title="Download MP3">MP3</a>` : ""}
-                            ${it.result ? `<button type="button" class="batch-mini-btn play" data-batch-action="load">Open in Mixer</button>` : ""}
-                            ${(!state.isProcessing && !state.isUploading) ? `<button type="button" class="batch-mini-btn" data-batch-action="remove" title="Remove">&times;</button>` : ""}
+                            ${it.mp3Url ? `<a class="batch-mini-btn" href="${escapeHtml(downloadUrl(it.mp3Url, it.mp3Name || it.origName))}" download="${escapeHtml(it.mp3Name || it.origName)}" style="text-decoration:none" title="${escapeHtml(t("upload.downloadMp3"))}">MP3</a>` : ""}
+                            ${it.result ? `<button type="button" class="batch-mini-btn play" data-batch-action="load">${escapeHtml(t("batch.openInMixer"))}</button>` : ""}
+                            ${(!state.isProcessing && !state.isUploading) ? `<button type="button" class="batch-mini-btn" data-batch-action="remove" title="${escapeHtml(t("batch.removeTitle"))}">&times;</button>` : ""}
                         </div>
                     </div>
                     ${showBar ? `<div class="batch-mini-bar"><div class="batch-mini-fill ${fillClass}" style="width:${Math.max(0, Math.min(100, it.progress))}%"></div></div>` : ""}
@@ -636,22 +653,24 @@
             if (!info) return;
             if (info.state === "remote") {
                 el.className = "model-status loaded";
-                el.textContent = "Ready (ZeroGPU)";
+                el.textContent = t("model.statusRemote");
             } else if (info.state === "loaded") {
                 el.className = `model-status ${info.state}`;
-                el.textContent = "Ready in memory";
+                el.textContent = t("model.statusLoaded");
             } else if (info.state === "loading") {
                 el.className = `model-status ${info.state}`;
-                el.textContent = "Preloading...";
+                el.textContent = t("model.statusLoading");
             } else if (info.state === "downloading") {
                 el.className = `model-status ${info.state}`;
-                el.textContent = info.progress > 0 ? `Downloading ${info.progress}%...` : "Downloading...";
+                el.textContent = info.progress > 0
+                    ? t("model.statusDownloadingPct", { pct: info.progress })
+                    : t("model.statusDownloading");
             } else if (info.state === "cached_on_disk") {
                 el.className = `model-status ${info.state}`;
-                el.textContent = "Downloaded";
+                el.textContent = t("model.statusCachedDisk");
             } else {
                 el.className = `model-status ${info.state}`;
-                el.textContent = "Downloads on first run";
+                el.textContent = t("model.statusFirstRun");
             }
         });
         updateActionState();
@@ -678,7 +697,7 @@
     function getSelectedModelHint(baseText) {
         const info = state.modelStatuses[state.selectedModel];
         if (info && info.state === "not_downloaded") {
-            return `${baseText} • ${state.selectedModel} will download on first run`;
+            return t("model.firstRunHint", { base: baseText, model: state.selectedModel });
         }
         return baseText;
     }
@@ -690,21 +709,21 @@
             btn.disabled = runnable.length === 0 || state.isUploading || state.isProcessing;
             if (!state.isProcessing) {
                 $("separateBtnText").textContent = runnable.length > 0
-                    ? `Separate ${runnable.length} File${runnable.length === 1 ? "" : "s"}`
-                    : "Start Batch Separation";
+                    ? t("action.separateN", { count: runnable.length, unit: fileUnit(runnable.length) })
+                    : t("action.startBatch");
                 if (!state.isUploading) {
                     const base = runnable.length > 0
-                        ? `${runnable.length} file${runnable.length === 1 ? "" : "s"} ready`
-                        : "Add files to begin batch separation";
+                        ? t("action.batchReady", { count: runnable.length, unit: fileUnit(runnable.length) })
+                        : t("action.addBatchToBegin");
                     $("processStatus").textContent = getSelectedModelHint(base);
                 }
             }
         } else {
             btn.disabled = !state.uploadedWav || state.isUploading || state.isProcessing;
             if (!state.isProcessing) {
-                $("separateBtnText").textContent = "Start Separation";
+                $("separateBtnText").textContent = t("action.start");
                 if (!state.isUploading) {
-                    const base = state.uploadedWav ? "Ready to separate" : "Upload a file to begin";
+                    const base = state.uploadedWav ? t("upload.readyToSeparate") : t("action.uploadToBegin");
                     $("processStatus").textContent = getSelectedModelHint(base);
                 }
             }
@@ -731,7 +750,7 @@
         if (status === "running" && pct >= 14 && pct < 96 && elapsedSec >= 2) {
             const estTotal = elapsedSec / (pct / 100);
             const remaining = Math.max(1, Math.round(estTotal - elapsedSec));
-            $("jobEta").textContent = `• ~${formatTime(remaining)} left`;
+            $("jobEta").textContent = t("job.etaLeft", { time: formatTime(remaining) });
         } else {
             $("jobEta").textContent = "";
         }
@@ -855,14 +874,14 @@
         state.isProcessing = true;
         updateActionState();
         $("separateBtnText").textContent = isBatch
-            ? `Separating (${runnableBatch.length} files)...`
-            : "Separating...";
+            ? t("action.separatingN", { count: runnableBatch.length })
+            : t("action.separating");
 
         if (isBatch) {
             runnableBatch.forEach((it) => {
                 it.status = "queued";
                 it.progress = 0;
-                it.stage = "Queued";
+                it.stage = t("batch.statusQueued");
                 it.result = null;
                 it.error = null;
             });
@@ -871,7 +890,7 @@
 
         const startTs = Date.now();
         let lastJobState = {
-            stage: isBatch ? `Starting batch (${runnableBatch.length} files)...` : "Starting separation job...",
+            stage: isBatch ? t("job.startingBatch", { count: runnableBatch.length }) : t("job.starting"),
             progress: 2,
             step: 1,
             status: "queued"
@@ -900,7 +919,7 @@
                         item.stage = "HF ZeroGPU...";
                         renderBatchQueue();
                         lastJobState = {
-                            stage: `File ${idx + 1}/${total}: ${item.origName} (HF ZeroGPU)`,
+                            stage: t("job.batchFileCloud", { idx: idx + 1, total, name: item.origName }),
                             progress: Math.max(5, basePct),
                             step: 2,
                             status: "running"
@@ -914,7 +933,7 @@
                                 (phase, a, b) => {
                                     if (phase === "upload") {
                                         item.progress = Math.max(5, Math.round(a * 0.25));
-                                        item.stage = `Uploading ${a}%`;
+                                        item.stage = t("batch.statusUploading", { pct: a });
                                     } else if (phase === "separate") {
                                         item.progress = 30;
                                         item.stage = "HF ZeroGPU...";
@@ -922,14 +941,14 @@
                                         item.progress = Math.min(82, item.progress + 5);
                                     } else if (phase === "cache") {
                                         item.progress = 85 + Math.round((a / Math.max(1, b)) * 13);
-                                        item.stage = `Caching ${a}/${b}...`;
+                                        item.stage = t("batch.statusCaching", { done: a, total: b });
                                     }
                                     renderBatchQueue();
                                 }
                             );
                             item.status = "done";
                             item.progress = 100;
-                            item.stage = "Cached";
+                            item.stage = t("batch.statusCached");
                             item.result = {
                                 track_name: track.name,
                                 dirname: track.dirname,
@@ -943,27 +962,27 @@
                         } catch (fileErr) {
                             fail++;
                             item.status = "error";
-                            item.stage = "Failed";
-                            item.error = fileErr.message || "Separation failed";
+                            item.stage = t("batch.statusFailed");
+                            item.error = fileErr.message || t("job.failed");
                         }
                         renderBatchQueue();
                     }
                     const elapsed = Math.floor((Date.now() - startTs) / 1000);
+                    const msg = fail > 0
+                        ? t("job.batchPartial", { time: formatTime(elapsed), ok, fail })
+                        : t("job.batchCompleteCached", { ok, unit: fileUnit(ok), time: formatTime(elapsed) });
                     lastJobState = {
-                        stage: fail > 0 ? `Batch complete (${ok} succeeded, ${fail} failed)` : `Batch complete (${ok}/${total} cached in browser)`,
+                        stage: msg,
                         progress: 100,
                         step: 3,
                         status: ok === 0 && fail > 0 ? "error" : "done"
                     };
                     syncDisplay();
-                    const msg = fail > 0
-                        ? `Batch finished in ${formatTime(elapsed)}: ${ok} succeeded, ${fail} failed.`
-                        : `Batch complete: separated & cached ${ok} file${ok === 1 ? "" : "s"} in browser (${formatTime(elapsed)}).`;
                     $("processStatus").textContent = msg;
                     showAlert(msg, fail > 0 ? "error" : "success");
                 } else {
                     lastJobState = {
-                        stage: "Uploading audio to HF Space...",
+                        stage: t("job.uploadingCloud"),
                         progress: 4,
                         step: 1,
                         status: "running"
@@ -973,7 +992,7 @@
                     const progressTick = setInterval(() => {
                         if (inSeparatePhase && lastJobState.status === "running") {
                             lastJobState = {
-                                stage: `Separating stems on HF ZeroGPU (${state.selectedModel}, ${state.quality})...`,
+                                stage: t("job.separatingCloud", { model: state.selectedModel, quality: state.quality }),
                                 progress: Math.min(82, lastJobState.progress + 3),
                                 step: 2,
                                 status: "running"
@@ -989,7 +1008,7 @@
                                 if (phase === "upload") {
                                     inSeparatePhase = false;
                                     lastJobState = {
-                                        stage: `Uploading audio to HF Space (${a}%)...`,
+                                        stage: t("job.uploadingCloudPct", { pct: a }),
                                         progress: Math.max(4, Math.round(4 + a * 0.14)),
                                         step: 1,
                                         status: "running"
@@ -998,7 +1017,7 @@
                                 } else if (phase === "separate") {
                                     inSeparatePhase = true;
                                     lastJobState = {
-                                        stage: `Separating stems on HF ZeroGPU (${state.selectedModel}, ${state.quality})...`,
+                                        stage: t("job.separatingCloud", { model: state.selectedModel, quality: state.quality }),
                                         progress: 22,
                                         step: 2,
                                         status: "running"
@@ -1008,7 +1027,7 @@
                                     inSeparatePhase = false;
                                     const pct = 84 + Math.round((a / Math.max(1, b)) * 14);
                                     lastJobState = {
-                                        stage: `Caching stems in browser (${a}/${b}: ${fname})...`,
+                                        stage: t("job.cachingCloud", { done: a, total: b, name: fname }),
                                         progress: pct,
                                         step: 3,
                                         status: "running"
@@ -1019,14 +1038,14 @@
                         );
                         const elapsed = Math.floor((Date.now() - startTs) / 1000);
                         lastJobState = {
-                            stage: "Cached locally in browser",
+                            stage: t("job.cachedCloud"),
                             progress: 100,
                             step: 3,
                             status: "done"
                         };
                         syncDisplay();
-                        $("processStatus").textContent = `Completed in ${formatTime(elapsed)} • Cached in browser`;
-                        showAlert(`Separated "${track.name}" into ${track.stems.length} stems and saved to browser cache.`, "success");
+                        $("processStatus").textContent = t("job.completedCached", { time: formatTime(elapsed) });
+                        showAlert(t("job.separatedCachedAlert", { name: track.name, count: track.stems.length }), "success");
                         loadTrackIntoMixer(track);
                     } finally {
                         clearInterval(progressTick);
@@ -1109,8 +1128,8 @@
                             const ok = job.completed_count || 0;
                             const fail = job.failed_count || 0;
                             const msg = fail > 0
-                                ? `Batch finished in ${formatTime(elapsed)}: ${ok} succeeded, ${fail} failed.`
-                                : `Batch complete: separated ${ok} file${ok === 1 ? "" : "s"} in ${formatTime(elapsed)}.`;
+                                ? t("job.batchPartial", { time: formatTime(elapsed), ok, fail })
+                                : t("job.batchComplete", { ok, unit: fileUnit(ok), time: formatTime(elapsed) });
                             $("processStatus").textContent = msg;
                             showAlert(msg, fail > 0 ? "error" : "success");
                             const firstDone = state.batchItems.find((it) => it.status === "done" && it.result);
@@ -1134,8 +1153,8 @@
                                 dirname: res.dirname,
                                 stems
                             };
-                            $("processStatus").textContent = `Completed in ${formatTime(elapsed)}`;
-                            showAlert(`Separated "${track.name}" into ${stems.length} stems.`, "success");
+                            $("processStatus").textContent = t("job.completed", { time: formatTime(elapsed) });
+                            showAlert(t("job.separatedAlert", { name: track.name, count: stems.length }), "success");
                             loadTrackIntoMixer(track);
                             await fetchLibrary();
                         }
@@ -1146,14 +1165,14 @@
         } catch (err) {
             const elapsedSec = Math.floor((Date.now() - startTs) / 1000);
             lastJobState = {
-                stage: err.message || "Separation failed",
+                stage: err.message || t("job.failed"),
                 progress: lastJobState.progress,
                 step: lastJobState.step,
                 status: "error"
             };
             renderJobProgress({ ...lastJobState, elapsedSec });
-            showAlert(err.message || "Separation failed.");
-            $("processStatus").textContent = "Separation failed";
+            showAlert(err.message || t("job.failed"));
+            $("processStatus").textContent = t("job.failed");
         } finally {
             clearInterval(timerId);
             state.isProcessing = false;
@@ -1180,35 +1199,35 @@
                 renderLibrary();
             }
         } catch {
-            $("libraryList").innerHTML = '<div class="library-empty">Could not load library.</div>';
+            $("libraryList").innerHTML = `<div class="library-empty">${escapeHtml(t("library.loadError"))}</div>`;
         }
     }
 
     function renderLibrary() {
         const q = $("librarySearch").value.trim().toLowerCase();
         const filtered = q
-            ? state.tracks.filter((t) => t.name.toLowerCase().includes(q))
+            ? state.tracks.filter((tItem) => tItem.name.toLowerCase().includes(q))
             : state.tracks;
 
         $("libraryCount").textContent = String(state.tracks.length);
 
         if (!filtered.length) {
             const emptyMsg = q
-                ? "No matching tracks"
-                : (isGradio() ? "No tracks cached in browser yet" : "No separated tracks yet");
-            $("libraryList").innerHTML = `<div class="library-empty">${emptyMsg}</div>`;
+                ? t("library.noMatch")
+                : (isGradio() ? t("library.emptyCloud") : t("library.emptyLocal"));
+            $("libraryList").innerHTML = `<div class="library-empty">${escapeHtml(emptyMsg)}</div>`;
             return;
         }
 
         const activeName = state.activeTrack?.name;
         const cloudMode = isGradio();
-        $("libraryList").innerHTML = filtered.map((t) => {
+        $("libraryList").innerHTML = filtered.map((tItem) => {
             const itemBtn = `
-                <button type="button" class="library-item ${t.name === activeName ? "active" : ""}" data-track="${escapeHtml(t.name)}">
-                    <div class="library-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</div>
+                <button type="button" class="library-item ${tItem.name === activeName ? "active" : ""}" data-track="${escapeHtml(tItem.name)}">
+                    <div class="library-name" title="${escapeHtml(tItem.name)}">${escapeHtml(tItem.name)}</div>
                     <div class="library-meta">
-                        <span class="stem-count-pill">${t.stems.length} stems</span>
-                        <span>${formatDate(t.mtime)}</span>
+                        <span class="stem-count-pill">${escapeHtml(t("library.stemsCount", { count: tItem.stems.length }))}</span>
+                        <span>${formatDate(tItem.mtime)}</span>
                     </div>
                 </button>
             `;
@@ -1216,7 +1235,7 @@
             return `
                 <div class="library-item-wrap">
                     ${itemBtn}
-                    <button type="button" class="library-del-btn" data-del-track="${escapeHtml(t.name)}" title="Remove from browser cache" aria-label="Remove ${escapeHtml(t.name)} from cache">&times;</button>
+                    <button type="button" class="library-del-btn" data-del-track="${escapeHtml(tItem.name)}" title="${escapeHtml(t("library.removeCacheTitle"))}" aria-label="${escapeHtml(t("library.removeCacheTitle"))}">&times;</button>
                 </div>
             `;
         }).join("");
@@ -1228,7 +1247,7 @@
         if (delBtn && isGradio()) {
             const name = delBtn.dataset.delTrack;
             if (cacheDb) await cacheDb.deleteTrack(name);
-            state.tracks = state.tracks.filter((t) => t.name !== name);
+            state.tracks = state.tracks.filter((tItem) => tItem.name !== name);
             if (state.activeTrack?.name === name) {
                 cleanupAudio();
                 state.activeTrack = null;
@@ -1237,7 +1256,7 @@
                 $("mixerEmpty").style.display = "";
             }
             renderLibrary();
-            showToast(`Removed "${name}" from browser cache`);
+            showToast(t("library.removedCache", { name }));
             return;
         }
         const item = e.target.closest(".library-item");
@@ -1344,19 +1363,20 @@
         const list = $("stemsList");
         list.innerHTML = state.stems.map((s, idx) => {
             const color = STEM_COLORS[s.name.toLowerCase()] || "#6366f1";
+            const label = stemLabel(s.name);
             return `
                 <div class="stem-row" data-idx="${idx}" style="--stem-color: ${color}">
                     <div class="stem-label">
                         <span class="stem-swatch"></span>
-                        <span class="stem-name-text" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</span>
+                        <span class="stem-name-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
                     </div>
                     <div class="ms-group">
-                        <button type="button" class="ms-btn mute" data-action="mute" title="Mute ${escapeHtml(s.name)}">M</button>
-                        <button type="button" class="ms-btn solo" data-action="solo" title="Solo ${escapeHtml(s.name)} (${idx + 1})">S</button>
+                        <button type="button" class="ms-btn mute" data-action="mute" title="${escapeHtml(t("mixer.muteTitle", { name: label }))}">M</button>
+                        <button type="button" class="ms-btn solo" data-action="solo" title="${escapeHtml(t("mixer.soloTitle", { name: label, num: idx + 1 }))}">S</button>
                     </div>
-                    <input type="range" class="stem-vol" min="0" max="100" value="${Math.round(s.volume * 100)}" aria-label="${escapeHtml(s.name)} volume">
+                    <input type="range" class="stem-vol" min="0" max="100" value="${Math.round(s.volume * 100)}" aria-label="${escapeHtml(label)} volume">
                     <span class="vol-pct">${Math.round(s.volume * 100)}%</span>
-                    <a class="dl-btn" href="${escapeHtml(downloadUrl(s.url, state.activeTrack.name + "_" + s.filename))}" download="${escapeHtml(state.activeTrack.name + "_" + s.filename)}" title="Download ${escapeHtml(s.filename)}" aria-label="Download ${escapeHtml(s.name)}">
+                    <a class="dl-btn" href="${escapeHtml(downloadUrl(s.url, state.activeTrack.name + "_" + s.filename))}" download="${escapeHtml(state.activeTrack.name + "_" + s.filename)}" title="${escapeHtml(t("mixer.downloadTitle", { filename: s.filename }))}" aria-label="${escapeHtml(t("mixer.downloadTitle", { filename: s.filename }))}">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
                         </svg>
@@ -1407,7 +1427,7 @@
 
     async function triggerBlobDownload(url, filename) {
         try {
-            showToast(`Downloading ${filename || "audio"}...`);
+            showToast(t("mixer.downloading", { filename: filename || "audio" }));
             const resp = await fetch(url);
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const blob = await resp.blob();
@@ -1480,7 +1500,7 @@
         if (!path) return;
         try {
             await navigator.clipboard.writeText(path);
-            showToast("Output path copied");
+            showToast(t("mixer.pathCopied"));
         } catch {
             showToast(path);
         }
@@ -1665,13 +1685,13 @@
             $("lyricsMeta").title = label;
             badge.style.display = "";
             badge.className = `lyrics-badge ${hasSynced ? "" : "plain"}`;
-            const modeLabel = hasSynced ? "Synced" : "Plain";
+            const modeLabel = hasSynced ? t("lyrics.synced") : t("lyrics.plain");
             badge.textContent = record.source ? `${modeLabel} • ${record.source}` : modeLabel;
             $("lyricsOffsetCtrl").style.display = hasSynced ? "inline-flex" : "none";
             $("lyricsOffsetVal").textContent = `${state.lyricsOffset >= 0 ? "+" : ""}${state.lyricsOffset.toFixed(1)}s`;
             $("lyricsCopyBtn").style.display = "";
             $("lyricsDownloadBtn").style.display = "";
-            $("lyricsDownloadBtn").textContent = hasSynced ? "Save .lrc" : "Save .txt";
+            $("lyricsDownloadBtn").textContent = hasSynced ? t("lyrics.saveLrc") : t("lyrics.saveTxt");
         } else {
             $("lyricsMeta").textContent = "";
             badge.style.display = "none";
@@ -1682,16 +1702,17 @@
 
         const vp = $("lyricsViewport");
         if (hasSynced) {
+            const tip = escapeHtml(t("lyrics.lineTooltip"));
             vp.innerHTML = state.lyricsLines.map((line, idx) => `
-                <button type="button" class="lyric-line" data-lyric-idx="${idx}" data-lyric-time="${line.time}" title="Click to seek • Double-click to edit">
+                <button type="button" class="lyric-line" data-lyric-idx="${idx}" data-lyric-time="${line.time}" title="${tip}">
                     <span class="lyric-line-time">${formatTime(line.time)}</span><span class="lyric-line-text">${escapeHtml(line.text)}</span>
                 </button>
             `).join("");
             updateSyncedLyricsHighlight(getMasterTime(), true);
         } else if (hasPlain) {
-            vp.innerHTML = `<div class="lyrics-plain" title="Double-click to edit lyrics">${escapeHtml(record.plainLyrics)}</div>`;
+            vp.innerHTML = `<div class="lyrics-plain" title="${escapeHtml(t("lyrics.plainTooltip"))}">${escapeHtml(record.plainLyrics)}</div>`;
         } else {
-            vp.innerHTML = '<div class="lyrics-placeholder" title="Double-click to type or paste lyrics">No lyrics matched by filename.<br>Use <strong>Audio Fingerprint</strong>, <strong>Local Whisper</strong>, <strong>Title Match</strong>, or double-click here to enter lyrics.</div>';
+            vp.innerHTML = `<div class="lyrics-placeholder" title="${escapeHtml(t("lyrics.plainTooltip"))}">${t("lyrics.placeholderHtml")}</div>`;
         }
     }
 
@@ -1733,7 +1754,7 @@
                 </span>
                 <span class="lyrics-cand-right">
                     <span>${c.duration ? formatTime(c.duration) : ""}</span>
-                    <span class="lyrics-badge ${c.syncedLyrics ? "" : "plain"}">${c.syncedLyrics ? "Synced" : "Plain"}</span>
+                    <span class="lyrics-badge ${c.syncedLyrics ? "" : "plain"}">${escapeHtml(c.syncedLyrics ? t("lyrics.synced") : t("lyrics.plain"))}</span>
                 </span>
             </button>
         `).join("");
@@ -1799,7 +1820,7 @@
         const q = (query || "").trim();
         if (!q) return;
         if (!autoPick) {
-            $("lyricsCandidates").innerHTML = '<div style="font-size:12px;color:var(--text-dim);padding:6px 2px">Searching LRCLIB...</div>';
+            $("lyricsCandidates").innerHTML = `<div style="font-size:12px;color:var(--text-dim);padding:6px 2px">${escapeHtml(t("lyrics.searchingLrclib"))}</div>`;
         }
         try {
             let res;
@@ -1817,7 +1838,7 @@
 
             if (res.code !== 0) {
                 state.lyricsCandidates = [];
-                $("lyricsCandidates").innerHTML = `<div style="font-size:12px;color:var(--danger);padding:6px 2px">${escapeHtml(res.msg || "Search failed")}</div>`;
+                $("lyricsCandidates").innerHTML = `<div style="font-size:12px;color:var(--danger);padding:6px 2px">${escapeHtml(res.msg || t("lyrics.lrclibError"))}</div>`;
                 if (autoPick) applyLyricsRecord(null);
                 return;
             }
@@ -1834,12 +1855,12 @@
             }
             renderLyricsCandidates();
             if (!autoPick && !state.lyricsCandidates.length) {
-                $("lyricsCandidates").innerHTML = '<div style="font-size:12px;color:var(--text-dim);padding:6px 2px">No matches found. Try adding or removing the artist name.</div>';
+                $("lyricsCandidates").innerHTML = `<div style="font-size:12px;color:var(--text-dim);padding:6px 2px">${escapeHtml(t("lyrics.noMatches"))}</div>`;
             }
         } catch {
             if (token !== state.lyricsReqToken) return;
             if (autoPick) {
-                $("lyricsViewport").innerHTML = '<div class="lyrics-placeholder">Could not reach LRCLIB right now.</div>';
+                $("lyricsViewport").innerHTML = `<div class="lyrics-placeholder">${escapeHtml(t("lyrics.lrclibError"))}</div>`;
             }
         }
     }
@@ -1874,7 +1895,7 @@
         $("lyricsOffsetCtrl").style.display = "none";
         $("lyricsCopyBtn").style.display = "none";
         $("lyricsDownloadBtn").style.display = "none";
-        $("lyricsViewport").innerHTML = '<div class="lyrics-placeholder">Searching for synced lyrics...</div>';
+        $("lyricsViewport").innerHTML = `<div class="lyrics-placeholder">${escapeHtml(t("lyrics.searching"))}</div>`;
 
         try {
             if (isGradio()) {
@@ -1913,7 +1934,7 @@
         const trackName = state.activeTrack?.name;
         if (!trackName) return;
         const token = ++state.lyricsReqToken;
-        setLyricsBusy(true, "Fingerprinting audio via Shazam...", 35);
+        setLyricsBusy(true, t("lyrics.fpWorking"), 35);
         try {
             let res;
             if (isGradio()) {
@@ -1929,12 +1950,12 @@
                     }
                 }
                 if (!fpBlobOrFile) {
-                    throw new Error("No cached audio available for fingerprinting.");
+                    throw new Error(t("lyrics.fpFailed"));
                 }
-                setLyricsBusy(true, `Uploading ${fpName} for Shazam fingerprint...`, 18);
+                setLyricsBusy(true, t("lyrics.fpUploading", { name: fpName }), 18);
                 const fpFileData = await cfg.gradioUploadFile(fpBlobOrFile);
                 if (token !== state.lyricsReqToken) return;
-                setLyricsBusy(true, "Fingerprinting audio via Shazam...", 55);
+                setLyricsBusy(true, t("lyrics.fpWorking"), 55);
                 const [jsonStr] = await cfg.gradioCall("fingerprint_lyrics", [
                     fpFileData,
                     state.duration ? String(state.duration) : ""
@@ -1951,8 +1972,8 @@
             if (token !== state.lyricsReqToken) return;
 
             if (res.code !== 0) {
-                showToast(res.msg || "Could not identify song");
-                $("lyricsCandidates").innerHTML = `<div style="font-size:12px;color:var(--danger);padding:6px 2px">${escapeHtml(res.msg || "Fingerprint failed")}</div>`;
+                showToast(res.msg || t("lyrics.fpFailed"));
+                $("lyricsCandidates").innerHTML = `<div style="font-size:12px;color:var(--danger);padding:6px 2px">${escapeHtml(res.msg || t("lyrics.fpFailed"))}</div>`;
                 $("lyricsSearchBox").classList.add("show");
                 return;
             }
@@ -1966,11 +1987,11 @@
                 applyLyricsRecord(best);
                 persistLyrics(trackName, best);
                 renderLyricsCandidates();
-                showToast(`Identified: ${idLabel}`);
+                showToast(t("lyrics.fpIdentified", { label: idLabel }));
             } else {
                 renderLyricsCandidates();
                 $("lyricsSearchBox").classList.add("show");
-                showToast(`Identified "${idLabel}", but no lyrics found on LRCLIB — try Local Whisper`);
+                showToast(t("lyrics.fpNoLyrics", { label: idLabel }));
             }
         } catch (err) {
             if (token === state.lyricsReqToken) {
@@ -1989,7 +2010,7 @@
         const model = $("whisperModelSelect").value;
         const language = $("whisperLangSelect").value;
 
-        setLyricsBusy(true, `Starting Whisper (${model})...`, 5);
+        setLyricsBusy(true, t("lyrics.whisperStarting", { model }), 5);
         try {
             if (isGradio()) {
                 const vocalStem = state.stems.find((s) => s.name.toLowerCase() === "vocals") || state.stems[0];
@@ -2000,12 +2021,12 @@
                     whisperFile = state.activeTrack.sourceFile;
                 }
                 if (!whisperFile) {
-                    throw new Error("No cached vocal stem available for Whisper transcription.");
+                    throw new Error(t("lyrics.whisperNoVocals"));
                 }
-                setLyricsBusy(true, `Uploading ${whisperFile.name} to HF ZeroGPU...`, 10);
+                setLyricsBusy(true, t("lyrics.whisperUploading", { name: whisperFile.name }), 10);
                 const targetFile = await cfg.gradioUploadFile(whisperFile, (pct) => {
                     if (token === state.lyricsReqToken) {
-                        setLyricsBusy(true, `Uploading ${whisperFile.name} (${pct}%)...`, Math.max(10, Math.round(10 + pct * 0.12)));
+                        setLyricsBusy(true, t("lyrics.whisperUploadingPct", { name: whisperFile.name, pct }), Math.max(10, Math.round(10 + pct * 0.12)));
                     }
                 });
                 if (token !== state.lyricsReqToken) return;
@@ -2015,14 +2036,14 @@
                     if (token !== state.lyricsReqToken) return;
                     pct = Math.min(92, pct + 4);
                     const sec = Math.floor((Date.now() - startMs) / 1000);
-                    setLyricsBusy(true, `Transcribing on HF ZeroGPU Whisper (${model})... (${formatTime(sec)})`, pct);
+                    setLyricsBusy(true, t("lyrics.whisperCloudRunning", { model, time: formatTime(sec) }), pct);
                 }, 1000);
                 try {
                     const [jsonStr] = await cfg.gradioCall("transcribe_whisper", [targetFile, model, language || ""]);
                     if (token !== state.lyricsReqToken) return;
                     const parsed = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
                     if (!parsed || !parsed.syncedLyrics) {
-                        throw new Error("Whisper did not detect any sung vocals in this track.");
+                        throw new Error(t("lyrics.whisperNoVocals"));
                     }
                     const detectedLang = (parsed.language || language || "").toUpperCase();
                     const langSuffix = detectedLang ? `, ${detectedLang}` : "";
@@ -2040,7 +2061,7 @@
                     applyLyricsRecord(record);
                     persistLyrics(trackName, record);
                     $("lyricsSearchBox").classList.remove("show");
-                    showToast(`Transcribed with Whisper (${model})`);
+                    showToast(t("lyrics.whisperDone", { model }));
                 } finally {
                     clearInterval(tick);
                 }
@@ -2074,7 +2095,7 @@
                     if (job.status === "done") {
                         applyLyricsRecord(job.result);
                         $("lyricsSearchBox").classList.remove("show");
-                        showToast(`Transcribed with Whisper (${model})`);
+                        showToast(t("lyrics.whisperDone", { model }));
                         break;
                     }
                 }
@@ -2115,7 +2136,7 @@
         applyLyricsRecord(updated);
         $("lyricsViewport").scrollTop = scrollTop;
         persistLyrics(state.activeTrack?.name, updated);
-        showToast("Lyrics saved");
+        showToast(t("lyrics.saved"));
         if (jumpToIdx !== null && jumpToIdx >= 0 && jumpToIdx < state.lyricsLines.length) {
             startInlineLineEdit(jumpToIdx);
         }
@@ -2190,12 +2211,12 @@
         const vp = $("lyricsViewport");
         vp.innerHTML = `
             <div class="lyrics-raw-editor">
-                <textarea class="lyrics-raw-textarea" id="lyricsRawTextarea" placeholder="Paste or edit lyrics here (supports [mm:ss.xx] LRC timestamps or plain text)..."></textarea>
+                <textarea class="lyrics-raw-textarea" id="lyricsRawTextarea" placeholder="${escapeHtml(t("lyrics.rawPlaceholder"))}"></textarea>
                 <div class="lyrics-raw-actions">
-                    <span class="lyrics-raw-hint">Ctrl+Enter to save &bull; Esc to cancel</span>
+                    <span class="lyrics-raw-hint">${escapeHtml(t("lyrics.rawHint"))}</span>
                     <div class="lyrics-raw-btns">
-                        <button type="button" class="batch-mini-btn" id="lyricsRawCancelBtn">Cancel</button>
-                        <button type="button" class="batch-mini-btn play" id="lyricsRawSaveBtn">Save Lyrics</button>
+                        <button type="button" class="batch-mini-btn" id="lyricsRawCancelBtn">${escapeHtml(t("lyrics.cancel"))}</button>
+                        <button type="button" class="batch-mini-btn play" id="lyricsRawSaveBtn">${escapeHtml(t("lyrics.saveBtn"))}</button>
                     </div>
                 </div>
             </div>
@@ -2230,7 +2251,7 @@
             };
             applyLyricsRecord(updated);
             persistLyrics(state.activeTrack?.name, updated);
-            showToast("Lyrics saved");
+            showToast(t("lyrics.saved"));
         };
 
         $("lyricsRawCancelBtn").addEventListener("click", cancel);
@@ -2309,7 +2330,7 @@
         renderLyricsCandidates();
         persistLyrics(state.activeTrack?.name, chosen);
         $("lyricsSearchBox").classList.remove("show");
-        showToast("Lyrics updated & saved");
+        showToast(t("lyrics.updatedSaved"));
     });
 
     function nudgeLyricsOffset(delta) {
@@ -2329,9 +2350,9 @@
         if (!text) return;
         try {
             await navigator.clipboard.writeText(text);
-            showToast("Lyrics copied");
+            showToast(t("lyrics.copied"));
         } catch {
-            showToast("Could not copy lyrics");
+            showToast(t("lyrics.copyFailed"));
         }
     });
 
@@ -2358,16 +2379,59 @@
         }
     });
 
+    function renderHardwarePill() {
+        const hwEl = $("hwPill");
+        if (!hwEl || !state.hwState) return;
+        const { isGpu, key, raw } = state.hwState;
+        const label = key ? t(key) : (raw || t(isGpu ? "hw.cuda" : "hw.cpu"));
+        hwEl.className = `hw-pill ${isGpu ? "cuda" : "cpu"}`;
+        hwEl.innerHTML = `<span class="hw-dot"></span><span id="hwPillText">${escapeHtml(label)}</span>`;
+    }
+
+    function setHardwarePill(isGpu, key, raw = "") {
+        state.hwState = { isGpu, key, raw };
+        renderHardwarePill();
+    }
+
+    function refreshLocalizedUi() {
+        applyQuality(state.quality);
+        if (state.mode === "batch") {
+            $("dropzoneTitle").textContent = t("upload.dropBatchTitle");
+            $("dropzoneSub").textContent = t("upload.dropBatchSub");
+        } else {
+            $("dropzoneTitle").textContent = t("upload.dropSingleTitle");
+            $("dropzoneSub").textContent = t("upload.dropSingleSub");
+        }
+        const emptySub = $("mixerEmptySub");
+        if (emptySub) {
+            emptySub.textContent = isGradio() ? t("mixer.emptySubCloud") : t("mixer.emptySubLocal");
+        }
+        renderHardwarePill();
+        renderModelStatuses();
+        renderBatchQueue();
+        renderLibrary();
+        if (state.stems.length) {
+            renderStems();
+            applyMixVolumes();
+        }
+        if (state.activeTrack && !state.isEditingLyrics) {
+            applyLyricsRecord(state.lyrics);
+        }
+        if (state.lyricsCandidates.length) {
+            renderLyricsCandidates();
+        }
+    }
+
+    if (i18n) {
+        i18n.onChange(() => refreshLocalizedUi());
+    }
+
     async function fetchBackendHealth() {
         if (isGradio()) {
-            const hwEl = $("hwPill");
             try {
                 const resp = await fetch(`${cfg.getApiBase()}/gradio_api/info`);
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                if (hwEl) {
-                    hwEl.className = "hw-pill cuda";
-                    hwEl.innerHTML = '<span class="hw-dot"></span>HF ZeroGPU • Direct';
-                }
+                setHardwarePill(true, "hw.zerogpuDirect");
                 state.modelStatuses = {
                     "2stems": { state: "remote", downloaded: true, progress: 100 },
                     "4stems": { state: "remote", downloaded: true, progress: 100 },
@@ -2375,10 +2439,7 @@
                 };
                 renderModelStatuses();
             } catch {
-                if (hwEl) {
-                    hwEl.className = "hw-pill cpu";
-                    hwEl.innerHTML = '<span class="hw-dot"></span>HF Space Waking...';
-                }
+                setHardwarePill(false, "hw.waking");
                 setTimeout(fetchBackendHealth, 5000);
             }
             return;
@@ -2391,11 +2452,10 @@
             if (verEl && res.version) {
                 verEl.textContent = `v${res.version}`;
             }
-            const hwEl = $("hwPill");
-            if (hwEl && res.hardware_label) {
-                hwEl.className = `hw-pill ${res.cuda ? "cuda" : "cpu"}`;
-                hwEl.innerHTML = `<span class="hw-dot"></span>${escapeHtml(res.hardware_label)}`;
-            }
+            const hwKey = res.remote_gpu_space
+                ? "hw.zerogpuRemote"
+                : (res.cuda ? "hw.cuda" : "hw.cpu");
+            setHardwarePill(Boolean(res.cuda), hwKey, res.hardware_label || "");
             if (res.models) {
                 state.modelStatuses = res.models;
                 renderModelStatuses();
@@ -2415,7 +2475,7 @@
         const footer = $("legalFooter");
         if (footer) footer.classList.add("no-sidebar");
         const emptySub = $("mixerEmptySub");
-        if (emptySub) emptySub.textContent = "Separate an audio or video file above to load its stems here";
+        if (emptySub) emptySub.textContent = t("mixer.emptySubCloud");
     }
 
     fetchBackendHealth();
