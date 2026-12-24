@@ -384,69 +384,111 @@ def transcribe_whisper(
     )
 
 
-def download_youtube(url: str) -> tuple[str, str]:
+def download_youtube(url: str) -> tuple[str | None, str]:
     """Download audio from a YouTube URL as a 192 kbps MP3 (runs on CPU, 0 GPU quota)."""
     cleaned_url = (url or "").strip()
     if not cleaned_url or not _is_youtube_url(cleaned_url):
-        raise gr.Error("Please enter a valid YouTube URL (youtube.com or youtu.be).")
+        return None, json.dumps(
+            {
+                "code": 1,
+                "msg": "Please enter a valid YouTube URL (youtube.com or youtu.be).",
+            }
+        )
 
     import yt_dlp
 
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     out_dir = Path(tempfile.mkdtemp(prefix="yt_", dir=str(OUTPUT_ROOT)))
+    cookie_file: Path | None = None
 
-    meta_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "skip_download": True,
-    }
-    with yt_dlp.YoutubeDL(meta_opts) as ydl:
-        info = ydl.extract_info(cleaned_url, download=False)
-    if not info:
-        raise gr.Error("Could not read video metadata from YouTube.")
+    try:
+        common_opts: dict[str, object] = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["android_vr", "tv", "web"],
+                }
+            },
+        }
+        yt_proxy = os.environ.get("YT_PROXY", "").strip()
+        if yt_proxy:
+            common_opts["proxy"] = yt_proxy
 
-    video_id = info.get("id") or "youtube_audio"
-    safe_title = _sanitize_title(info.get("title") or video_id, fallback_id=video_id)
-    uploader = info.get("uploader") or info.get("channel") or ""
-    duration = info.get("duration")
+        yt_cookies = os.environ.get("YT_COOKIES", "").strip()
+        if yt_cookies:
+            cookie_file = out_dir / "cookies.txt"
+            cookie_file.write_text(yt_cookies + "\n", encoding="utf-8")
+            common_opts["cookiefile"] = str(cookie_file)
 
-    dl_opts = {
-        "format": "bestaudio/best",
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "outtmpl": str(out_dir / "audio.%(ext)s"),
-        "postprocessors": [
-            {
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "192",
-            }
-        ],
-    }
-    with yt_dlp.YoutubeDL(dl_opts) as ydl:
-        ydl.download([cleaned_url])
+        meta_opts = {**common_opts, "skip_download": True}
+        with yt_dlp.YoutubeDL(meta_opts) as ydl:
+            info = ydl.extract_info(cleaned_url, download=False)
+        if not info:
+            return None, json.dumps(
+                {"code": 1, "msg": "Could not read video metadata from YouTube."}
+            )
 
-    produced = out_dir / "audio.mp3"
-    if not produced.is_file():
-        mp3s = list(out_dir.glob("*.mp3"))
-        if not mp3s:
-            raise gr.Error("MP3 conversion did not produce an output file.")
-        produced = mp3s[0]
+        video_id = info.get("id") or "youtube_audio"
+        safe_title = _sanitize_title(info.get("title") or video_id, fallback_id=video_id)
+        uploader = info.get("uploader") or info.get("channel") or ""
+        duration = info.get("duration")
 
-    mp3_name = f"{safe_title}.mp3"
-    final_mp3 = out_dir / mp3_name
-    shutil.move(str(produced), str(final_mp3))
+        dl_opts = {
+            **common_opts,
+            "format": "bestaudio/best",
+            "outtmpl": str(out_dir / "audio.%(ext)s"),
+            "postprocessors": [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }
+            ],
+        }
+        with yt_dlp.YoutubeDL(dl_opts) as ydl:
+            ydl.download([cleaned_url])
 
-    meta = {
-        "code": 0,
-        "title": safe_title,
-        "uploader": uploader,
-        "duration": duration,
-        "mp3_name": mp3_name,
-    }
-    return str(final_mp3), json.dumps(meta, ensure_ascii=False)
+        produced = out_dir / "audio.mp3"
+        if not produced.is_file():
+            mp3s = list(out_dir.glob("*.mp3"))
+            if not mp3s:
+                return None, json.dumps(
+                    {"code": 1, "msg": "MP3 conversion did not produce an output file."}
+                )
+            produced = mp3s[0]
+
+        mp3_name = f"{safe_title}.mp3"
+        final_mp3 = out_dir / mp3_name
+        shutil.move(str(produced), str(final_mp3))
+
+        meta = {
+            "code": 0,
+            "title": safe_title,
+            "uploader": uploader,
+            "duration": duration,
+            "mp3_name": mp3_name,
+        }
+        return str(final_mp3), json.dumps(meta, ensure_ascii=False)
+    except Exception as exc:
+        err_text = str(exc)
+        low = err_text.lower()
+        if "sign in to confirm" in low or "not a bot" in low or "cookies" in low:
+            msg = (
+                "YouTube blocked this Hugging Face cloud IP (bot verification). "
+                "Please download the MP3 locally and drop it into the upload area above "
+                "(or add a YT_PROXY / YT_COOKIES secret in HF Space Settings)."
+            )
+        else:
+            msg = f"YouTube download failed: {err_text}"
+        return None, json.dumps({"code": 1, "msg": msg}, ensure_ascii=False)
+    finally:
+        if cookie_file and cookie_file.exists():
+            try:
+                cookie_file.unlink()
+            except OSError:
+                pass
 
 
 def search_lyrics(query: str, duration_str: str = "") -> str:

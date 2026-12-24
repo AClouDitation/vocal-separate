@@ -354,6 +354,9 @@
                 pctText.textContent = "";
                 const [mp3FileData, metaJsonStr] = await cfg.gradioCall("download_youtube", [url]);
                 const meta = typeof metaJsonStr === "string" ? JSON.parse(metaJsonStr) : (metaJsonStr || {});
+                if (meta.code !== 0 || !mp3FileData) {
+                    throw new Error(meta.msg || "YouTube download failed on HF Space.");
+                }
                 const mp3Url = cfg.resolveGradioFileUrl(mp3FileData);
                 const mp3Name = meta.mp3_name || mp3FileData?.orig_name || "youtube_audio.mp3";
                 const title = meta.title || stripExt(mp3Name);
