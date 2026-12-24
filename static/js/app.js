@@ -60,7 +60,7 @@
     const fileInput = $("fileInput");
 
     // Theme
-    const savedTheme = localStorage.getItem("vs-theme") || "dark";
+    const savedTheme = localStorage.getItem("vs-theme") || "light";
     applyTheme(savedTheme);
     $("themeToggle").addEventListener("click", () => {
         const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
