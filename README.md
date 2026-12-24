@@ -1,9 +1,9 @@
 # Vocal Separate
 
-> **Try Online (Free GPU):** **[https://aclouditation.github.io/vocal-separate/](https://aclouditation.github.io/vocal-separate/)**
-> Powered by Hugging Face ZeroGPU (`BS-RoFormer`, `HTDemucs`, `Whisper`) with in-browser IndexedDB stem caching — no installation required.
+> **Try Online (Free GPU):** **[https://vocal.acloudlab.cc](https://vocal.acloudlab.cc)** *(Global & Mainland China direct access)* · Mirror: [GitHub Pages](https://aclouditation.github.io/vocal-separate/)
+> Powered by Hugging Face ZeroGPU (`BS-RoFormer`, `HTDemucs`, `Whisper`) with in-browser IndexedDB stem caching and English / 简体中文 UI — no installation required.
 
-[![Vocal Separate Web UI](images/screenshot.png)](https://aclouditation.github.io/vocal-separate/)
+[![Vocal Separate Web UI](images/screenshot.png)](https://vocal.acloudlab.cc)
 
 A web application for AI-powered music source separation, synchronized multi-stem mixing, and karaoke lyrics playback — runnable online or locally with CUDA acceleration.
 
@@ -53,9 +53,9 @@ Open **http://127.0.0.1:23332** in your browser.
 
 > Locally present models in `pretrained_models/` preload asynchronously on startup. Any model not yet on disk downloads automatically on its first run.
 
-## Free Cloud Deployment (GitHub Pages + Hugging Face ZeroGPU)
+## Free Cloud Deployment (Cloudflare Workers + GitHub Pages + Hugging Face ZeroGPU)
 
-The online version at **[aclouditation.github.io/vocal-separate](https://aclouditation.github.io/vocal-separate/)** connects directly from **GitHub Pages** to a single free **Hugging Face ZeroGPU Gradio Space** ([aclouditation/vocal-separate-gpu](https://huggingface.co/spaces/aclouditation/vocal-separate-gpu)), caching separated stems in browser IndexedDB and querying LRCLIB directly from the browser. See [deploy/README.md](deploy/README.md) for the complete deployment guide.
+The online version at **[vocal.acloudlab.cc](https://vocal.acloudlab.cc)** runs on **Cloudflare Workers + Static Assets** (`wrangler.jsonc` + `cloudflare/worker.js`), reverse-proxying `/hf/*` to a single free **Hugging Face ZeroGPU Gradio Space** ([aclouditation/vocal-separate-gpu](https://huggingface.co/spaces/aclouditation/vocal-separate-gpu)) and `/lrclib/*` to LRCLIB so both the UI and GPU backend work directly worldwide (including Mainland China). A direct **GitHub Pages** mirror is also deployed at **[aclouditation.github.io/vocal-separate](https://aclouditation.github.io/vocal-separate/)**. Separated stems are cached in browser IndexedDB to minimize server storage. See [deploy/README.md](deploy/README.md) for the complete deployment guide.
 
 ## Project Structure
 
@@ -69,9 +69,16 @@ vocal-separate/
 │   └── index.html        # Main UI template
 ├── static/
 │   ├── css/app.css       # Studio dark/light theme styles
+│   ├── js/config.js      # Dual-mode API / Gradio client & IndexedDB stem cache
+│   ├── js/i18n.js        # English (en-US) & Simplified Chinese (zh-CN) i18n
 │   ├── js/app.js         # Upload, batch queue, stem mixer, lyrics & editor logic
 │   ├── tmp/              # Uploaded & converted WAV cache (gitignored)
 │   └── files/            # Separated stems & cached lyrics.json per track (gitignored)
+├── cloudflare/
+│   └── worker.js         # Cloudflare Worker proxy (/hf/* & /lrclib/*) + Static Assets
+├── scripts/
+│   └── build_pages.py    # Static frontend bundler for Cloudflare Workers & GitHub Pages
+├── wrangler.jsonc        # Cloudflare Workers + Static Assets configuration
 ├── pretrained_models/    # Separation & Whisper weights (gitignored)
 ├── pyproject.toml
 └── uv.lock

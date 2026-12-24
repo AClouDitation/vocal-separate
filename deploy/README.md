@@ -1,19 +1,20 @@
-# Free Cloud Deployment Guide (GitHub Pages + Single HF ZeroGPU Space)
+# Free Cloud Deployment Guide (Cloudflare Workers / GitHub Pages + Single HF ZeroGPU Space)
 
-This setup serves **Vocal Separate** for **\$0/month** using **only one free Hugging Face ZeroGPU Space** + **GitHub Pages**, while keeping local execution (`uv run start.py`) 100% unchanged.
+This setup serves **Vocal Separate** using **only one free Hugging Face ZeroGPU Space** backed by **Cloudflare Workers + Static Assets** (`https://vocal.acloudlab.cc`, direct access worldwide including Mainland China) and/or **GitHub Pages** (`https://aclouditation.github.io/vocal-separate/`), while keeping local execution (`uv run start.py`) 100% unchanged.
 
 ## Architecture (Zero Extra Servers)
 
 ```text
-Browser (GitHub Pages: https://aclouditation.github.io/vocal-separate/)
-   │  Direct Gradio 5 REST/SSE API (CORS natively enabled)
+Browser (Cloudflare Workers: https://vocal.acloudlab.cc)
+   │  Static UI served from Cloudflare Edge CDN; /hf/* & /lrclib/* proxied by Worker
    ▼
 HF Space: aclouditation/vocal-separate-gpu (Gradio SDK · Free ZeroGPU)
    ├─ @spaces.GPU(duration=120) /separate_stems      -> 2/4/6 WAV stems + ZIP
    ├─ @spaces.GPU(duration=120) /transcribe_whisper  -> Whisper segments + synced LRC JSON
    ├─ CPU (0 GPU quota)         /download_youtube    -> yt-dlp 192 kbps MP3
    ├─ CPU (0 GPU quota)         /search_lyrics       -> LRCLIB synced lyrics lookup
-   └─ CPU (0 GPU quota)         /fingerprint_lyrics  -> Shazam audio fingerprint + LRCLIB
+   ├─ CPU (0 GPU quota)         /fingerprint_lyrics  -> Shazam audio fingerprint + LRCLIB
+   └─ CPU (0 GPU quota)         /cleanup_job         -> Immediate server-side temp file cleanup
 ```
 
 ---
@@ -46,7 +47,21 @@ HF Space: aclouditation/vocal-separate-gpu (Gradio SDK · Free ZeroGPU)
 
 ---
 
-## Step 2 — Enable GitHub Pages Frontend
+## Step 2 — Deploy to Cloudflare Workers + Static Assets (Recommended, Direct Access in China)
+
+The repository includes `wrangler.jsonc`, `cloudflare/worker.js`, and `scripts/build_pages.py`:
+
+1. In the Cloudflare Dashboard, go to **Workers & Pages → Create → Import a repository** and select `AClouDitation/vocal-separate`.
+2. Configure the build settings:
+   - **Project name**: `vocal-separate`
+   - **Build command**: `python3 scripts/build_pages.py --target cloudflare`
+   - **Deploy command**: `npx wrangler deploy`
+   - **Advanced settings → Build variables**: add `SKIP_DEPENDENCY_INSTALL=1` (skips unnecessary Python `pyproject.toml` dependency installs on the build image).
+3. Click **Deploy**, then go to **Settings → Domains & Routes → + Add → Custom Domain** and bind your custom domain (e.g. `vocal.acloudlab.cc`).
+
+---
+
+## Step 3 — Enable GitHub Pages Mirror (Optional)
 
 1. In your GitHub repo (`https://github.com/AClouDitation/vocal-separate`):
    - Go to **Settings → Pages** → set **Build and deployment → Source** to **GitHub Actions**.
