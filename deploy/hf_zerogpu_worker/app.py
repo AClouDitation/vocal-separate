@@ -65,7 +65,7 @@ WHISPER_MODELS = ("turbo", "medium", "small", "base", "tiny", "large-v3")
 MODEL_DIR = Path(os.environ.get("VOCAL_SEPARATE_MODEL_DIR", "/tmp/vocal_separate_models"))
 WHISPER_DIR = MODEL_DIR / "whisper"
 OUTPUT_ROOT = Path(os.environ.get("VOCAL_SEPARATE_OUTPUT_DIR", "/tmp/vocal_separate_outputs"))
-_JOB_TOKEN_RE = re.compile(r"^(?:sep|yt)_[A-Za-z0-9_-]{4,64}$")
+_JOB_TOKEN_RE = re.compile(r"^(?:sep|yt|up)_[A-Za-z0-9_-]{4,64}$")
 _OUTPUT_TTL_SEC = int(os.environ.get("VOCAL_SEPARATE_OUTPUT_TTL_SEC", "600"))
 _OUTPUT_MAX_BYTES = int(os.environ.get("VOCAL_SEPARATE_OUTPUT_MAX_MB", "1500")) * 1024 * 1024
 
@@ -147,6 +147,65 @@ def cleanup_job(job_token: str) -> str:
         return json.dumps({"code": 0, "deleted": False})
     shutil.rmtree(target, ignore_errors=True)
     return json.dumps({"code": 0, "deleted": True})
+
+
+def assemble_upload(chunk_paths_json: str, orig_filename: str = "audio.wav") -> tuple[str, str]:
+    """Concatenate chunked uploads from Gradio temp dir into a single input file (CPU)."""
+    try:
+        chunk_paths = json.loads(chunk_paths_json or "[]")
+    except json.JSONDecodeError as exc:
+        raise gr.Error("Invalid chunk list payload.") from exc
+    if not isinstance(chunk_paths, list) or not chunk_paths:
+        raise gr.Error("No upload chunks provided.")
+    if len(chunk_paths) > 250:
+        raise gr.Error("Too many upload chunks (max 250).")
+
+    gradio_tmp = Path(os.environ.get("GRADIO_TEMP_DIR", "/tmp/gradio")).resolve()
+    resolved_chunks: list[Path] = []
+    total_size = 0
+    max_total_bytes = 250 * 1024 * 1024
+
+    for raw in chunk_paths:
+        if not isinstance(raw, str) or not raw.strip():
+            raise gr.Error("Invalid chunk path.")
+        p = Path(raw).resolve()
+        try:
+            p.relative_to(gradio_tmp)
+        except ValueError as exc:
+            raise gr.Error("Chunk path outside upload directory.") from exc
+        if not p.is_file():
+            raise gr.Error(f"Upload chunk missing: {p.name}")
+        total_size += p.stat().st_size
+        if total_size > max_total_bytes:
+            raise gr.Error("Combined upload exceeds 250 MB limit.")
+        resolved_chunks.append(p)
+
+    _cleanup_old_outputs()
+    OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(tempfile.mkdtemp(prefix="up_", dir=str(OUTPUT_ROOT)))
+    raw_name = Path(orig_filename or "audio.wav").name
+    ext = Path(raw_name).suffix.lower()
+    if not re.match(r"^\.[a-z0-9]{1,8}$", ext):
+        ext = ".bin"
+    stem = _sanitize_title(Path(raw_name).stem, "upload")[:80]
+    assembled = out_dir / f"{stem}{ext}"
+
+    try:
+        with assembled.open("wb") as dst:
+            for chunk_path in resolved_chunks:
+                with chunk_path.open("rb") as src:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+    except Exception:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise
+    finally:
+        for chunk_path in resolved_chunks:
+            try:
+                chunk_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return str(assembled), out_dir.name
 
 _LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 _LRCLIB_HEADERS = {
@@ -808,6 +867,19 @@ with gr.Blocks(title="Vocal Separate · ZeroGPU Worker") as demo:
             inputs=[cleanup_in],
             outputs=[cleanup_out],
             api_name="cleanup_job",
+        )
+
+        # Hidden chunk assembly hook for resilient mobile / cross-border chunked uploads
+        asm_chunks_in = gr.Textbox(visible=False)
+        asm_name_in = gr.Textbox(visible=False)
+        asm_file_out = gr.File(visible=False)
+        asm_token_out = gr.Textbox(visible=False)
+        asm_btn = gr.Button("Assemble Chunked Upload", visible=False)
+        asm_btn.click(
+            fn=assemble_upload,
+            inputs=[asm_chunks_in, asm_name_in],
+            outputs=[asm_file_out, asm_token_out],
+            api_name="assemble_upload",
         )
 
     gr.Markdown(

@@ -126,48 +126,184 @@
         return "";
     }
 
-    function gradioUploadFile(file, onProgress) {
+    const CHUNK_THRESHOLD_BYTES = Math.round(1.5 * 1024 * 1024); // > 1.5 MB -> chunked upload
+    const CHUNK_SIZE_BYTES = 1024 * 1024; // 1 MB per chunk (resilient on cross-border / mobile links)
+    const CHUNK_TIMEOUT_MS = 45000;
+    const CHUNK_MAX_RETRIES = 4;
+
+    function sleep(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function uploadRawBlobOnce(blob, filename, onLoaded, timeoutMs = CHUNK_TIMEOUT_MS) {
         return new Promise((resolve, reject) => {
             const base = getApiBase();
             if (!base) {
-                reject(new Error("Gradio Space URL is not configured."));
+                reject(new Error("Backend URL is not configured."));
                 return;
             }
             const uploadId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
             const formData = new FormData();
-            formData.append("files", file, file.name);
+            formData.append("files", blob, filename);
             const xhr = new XMLHttpRequest();
             xhr.open("POST", `${base}/gradio_api/upload?upload_id=${encodeURIComponent(uploadId)}`);
+            xhr.timeout = timeoutMs;
             xhr.upload.onprogress = (e) => {
-                if (e.lengthComputable && onProgress) {
-                    onProgress(Math.round((e.loaded / e.total) * 100));
+                if (e.lengthComputable && onLoaded) {
+                    onLoaded(e.loaded, e.total);
                 }
             };
             xhr.onload = () => {
                 if (xhr.status < 200 || xhr.status >= 300) {
-                    reject(new Error(`Upload failed (HTTP ${xhr.status}).`));
+                    const err = new Error(`Upload failed (HTTP ${xhr.status}).`);
+                    err.status = xhr.status;
+                    err.retryable = xhr.status >= 500 || xhr.status === 408 || xhr.status === 429;
+                    reject(err);
                     return;
                 }
                 try {
                     const paths = JSON.parse(xhr.responseText);
                     if (!Array.isArray(paths) || !paths[0]) {
-                        reject(new Error("Unexpected upload response from HF Space."));
+                        reject(new Error("Unexpected upload response from backend."));
                         return;
                     }
-                    resolve({
-                        path: paths[0],
-                        orig_name: file.name,
-                        size: file.size,
-                        mime_type: file.type || "application/octet-stream",
-                        meta: { _type: "gradio.FileData" },
-                    });
+                    resolve(paths[0]);
                 } catch {
-                    reject(new Error("Could not parse upload response from HF Space."));
+                    reject(new Error("Could not parse upload response from backend."));
                 }
             };
-            xhr.onerror = () => reject(new Error("Network error uploading to HF Space."));
+            xhr.onerror = () => {
+                const err = new Error("Upload connection interrupted (network error).");
+                err.retryable = true;
+                reject(err);
+            };
+            xhr.ontimeout = () => {
+                const err = new Error("Upload timed out while sending chunk.");
+                err.retryable = true;
+                reject(err);
+            };
             xhr.send(formData);
         });
+    }
+
+    async function uploadRawBlobWithRetry(blob, filename, onLoaded, timeoutMs = CHUNK_TIMEOUT_MS) {
+        let lastErr = null;
+        for (let attempt = 1; attempt <= CHUNK_MAX_RETRIES; attempt++) {
+            try {
+                return await uploadRawBlobOnce(blob, filename, onLoaded, timeoutMs);
+            } catch (err) {
+                lastErr = err;
+                if (!err?.retryable || attempt === CHUNK_MAX_RETRIES) {
+                    throw err;
+                }
+                await sleep(Math.min(5000, 1000 * Math.pow(2, attempt - 1)));
+            }
+        }
+        throw lastErr || new Error("Upload failed.");
+    }
+
+    async function gradioUploadFile(file, onProgress) {
+        const base = getApiBase();
+        if (!base) {
+            throw new Error("Backend URL is not configured.");
+        }
+        const totalSize = file.size || 0;
+        if (totalSize <= CHUNK_THRESHOLD_BYTES) {
+            const serverPath = await uploadRawBlobWithRetry(
+                file,
+                file.name,
+                (loaded, total) => {
+                    if (onProgress && total > 0) {
+                        onProgress(Math.min(100, Math.round((loaded / total) * 100)));
+                    }
+                },
+                60000
+            );
+            if (onProgress) onProgress(100);
+            return {
+                path: serverPath,
+                orig_name: file.name,
+                size: totalSize,
+                mime_type: file.type || "application/octet-stream",
+                meta: { _type: "gradio.FileData" },
+            };
+        }
+
+        // Chunked upload (1 MB per chunk with automatic per-chunk retries)
+        const totalChunks = Math.ceil(totalSize / CHUNK_SIZE_BYTES);
+        const chunkPaths = [];
+        let completedBytes = 0;
+
+        for (let idx = 0; idx < totalChunks; idx++) {
+            const start = idx * CHUNK_SIZE_BYTES;
+            const end = Math.min(totalSize, start + CHUNK_SIZE_BYTES);
+            const slice = file.slice(start, end);
+            const chunkName = `chunk_${String(idx).padStart(4, "0")}.part`;
+
+            const chunkPath = await uploadRawBlobWithRetry(
+                slice,
+                chunkName,
+                (loaded) => {
+                    if (onProgress && totalSize > 0) {
+                        const clamped = Math.min(slice.size, loaded);
+                        const pct = Math.min(97, Math.round(((completedBytes + clamped) / totalSize) * 97));
+                        onProgress(pct);
+                    }
+                },
+                CHUNK_TIMEOUT_MS
+            );
+            chunkPaths.push(chunkPath);
+            completedBytes += slice.size;
+            if (onProgress && totalSize > 0) {
+                onProgress(Math.min(98, Math.round((completedBytes / totalSize) * 98)));
+            }
+        }
+
+        const [assembledFile, uploadToken] = await gradioCall("assemble_upload", [
+            JSON.stringify(chunkPaths),
+            file.name || "audio.wav",
+        ]);
+        if (!assembledFile || (!assembledFile.path && !assembledFile.url)) {
+            throw new Error("Backend failed to assemble uploaded chunks.");
+        }
+        if (onProgress) onProgress(100);
+        const result = {
+            ...assembledFile,
+            orig_name: assembledFile.orig_name || file.name,
+            size: totalSize,
+            mime_type: file.type || assembledFile.mime_type || "application/octet-stream",
+            meta: assembledFile.meta || { _type: "gradio.FileData" },
+        };
+        if (typeof uploadToken === "string" && uploadToken) {
+            Object.defineProperty(result, "_uploadToken", {
+                value: uploadToken,
+                enumerable: false,
+            });
+        }
+        return result;
+    }
+
+    async function fetchBlobWithRetry(url, maxAttempts = 4) {
+        let lastErr = null;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                const resp = await fetch(url);
+                if (!resp.ok) {
+                    const err = new Error(`Download failed (HTTP ${resp.status}).`);
+                    err.retryable = resp.status >= 500 || resp.status === 408 || resp.status === 429;
+                    throw err;
+                }
+                return await resp.blob();
+            } catch (err) {
+                lastErr = err;
+                const isNetworkErr = err instanceof TypeError || err?.retryable;
+                if (!isNetworkErr || attempt === maxAttempts) {
+                    throw err;
+                }
+                await sleep(Math.min(5000, 1000 * Math.pow(2, attempt - 1)));
+            }
+        }
+        throw lastErr || new Error("Download failed.");
     }
 
     async function gradioCall(apiName, data, options = {}) {
@@ -381,5 +517,6 @@
         resolveGradioFileUrl,
         gradioUploadFile,
         gradioCall,
+        fetchBlobWithRetry,
     };
 })();

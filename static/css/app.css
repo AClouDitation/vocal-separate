@@ -127,6 +127,8 @@ input {
     padding: 5px 11px;
     border-radius: 999px;
     border: 1px solid var(--border);
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .hw-pill.cuda {
@@ -2087,6 +2089,50 @@ kbd {
 }
 
 @media (max-width: 640px) {
+    .topbar {
+        padding: 0 12px;
+        gap: 8px;
+    }
+
+    .brand {
+        gap: 7px;
+        font-size: 14px;
+        white-space: nowrap;
+        min-width: 0;
+    }
+
+    .brand-icon {
+        width: 28px;
+        height: 28px;
+    }
+
+    .version-badge {
+        display: none;
+    }
+
+    .topbar-right {
+        gap: 6px;
+        flex-shrink: 0;
+    }
+
+    .hw-pill {
+        font-size: 11px;
+        padding: 4px 8px;
+        gap: 5px;
+    }
+
+    .lang-btn {
+        padding: 0 7px;
+        font-size: 11.5px;
+        white-space: nowrap;
+    }
+
+    .icon-btn {
+        height: 30px;
+        min-width: 30px;
+        padding: 0 7px;
+    }
+
     .model-grid {
         grid-template-columns: 1fr;
     }

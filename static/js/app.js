@@ -814,11 +814,14 @@
             upload.fileData = fileData;
         }
 
-        // Step 2: Run ZeroGPU stem separation
+        // Step 2: Run ZeroGPU stem separation (strip internal _uploadToken before sending to Gradio)
         onStage?.("separate", 0);
+        const uploadToken = fileData?._uploadToken || "";
+        const gradioInput = fileData ? { ...fileData } : fileData;
+        if (gradioInput && "_uploadToken" in gradioInput) delete gradioInput._uploadToken;
         const [stemsList, jobToken] = await cfg.gradioCall(
             "separate_stems",
-            [fileData, model, quality],
+            [gradioInput, model, quality],
             { onHeartbeat: () => onStage?.("heartbeat") }
         );
         const fileItems = Array.isArray(stemsList) ? stemsList : [];
@@ -826,18 +829,24 @@
             throw new Error("HF ZeroGPU returned no stem files.");
         }
 
-        // Step 3: Download each stem ONCE into browser Blobs + IndexedDB cache
+        // Step 3: Download each stem ONCE into browser Blobs + IndexedDB cache (with retry)
         const stems = [];
         for (let i = 0; i < fileItems.length; i++) {
             const f = fileItems[i];
             const fname = f.orig_name || (f.path ? f.path.split("/").pop() : `stem_${i + 1}.wav`);
             const remoteUrl = cfg.resolveGradioFileUrl(f);
             onStage?.("cache", i + 1, fileItems.length, fname);
-            const resp = await fetch(remoteUrl);
-            if (!resp.ok) {
-                throw new Error(`Failed to fetch separated stem ${fname} (HTTP ${resp.status}).`);
+            let blob;
+            try {
+                blob = cfg.fetchBlobWithRetry
+                    ? await cfg.fetchBlobWithRetry(remoteUrl)
+                    : await fetch(remoteUrl).then((r) => {
+                        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                        return r.blob();
+                    });
+            } catch (err) {
+                throw new Error(`Failed to fetch separated stem ${fname}: ${err.message || err}`);
             }
-            const blob = await resp.blob();
             stems.push({
                 name: stripExt(fname) || fname,
                 filename: fname,
@@ -846,9 +855,12 @@
             });
         }
 
-        // Step 4: Ask HF Space to delete temp job files immediately (fire-and-forget)
+        // Step 4: Ask HF Space to delete temp job & assembled upload files immediately (fire-and-forget)
         if (typeof jobToken === "string" && jobToken.startsWith("sep_")) {
             cfg.gradioCall("cleanup_job", [jobToken]).catch(() => {});
+        }
+        if (typeof uploadToken === "string" && uploadToken.startsWith("up_")) {
+            cfg.gradioCall("cleanup_job", [uploadToken]).catch(() => {});
         }
         upload.fileData = null;
 
