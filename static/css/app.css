@@ -550,6 +550,7 @@ input {
     padding: 5px 12px;
     border-radius: 6px;
     cursor: pointer;
+    white-space: nowrap;
     transition: background 0.15s, color 0.15s;
 }
 
@@ -738,6 +739,7 @@ input {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
 }
 
 .quality-hint {
@@ -943,16 +945,24 @@ input {
 .job-stage {
     font-weight: 600;
     color: var(--text);
+    min-width: 0;
 }
 
 .job-metrics {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
+    flex-shrink: 0;
+    white-space: nowrap;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 12.5px;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+}
+
+.job-metrics span,
+.job-metrics strong {
+    white-space: nowrap;
 }
 
 .job-metrics strong {
@@ -1021,6 +1031,7 @@ input {
     font-size: 12px;
     color: var(--text-dim);
     font-weight: 500;
+    white-space: nowrap;
 }
 
 .job-step-dot {
@@ -1407,6 +1418,7 @@ kbd {
     max-height: calc(100vh - 108px);
     display: flex;
     flex-direction: column;
+    min-width: 0;
 }
 
 .search-wrap {
@@ -1894,23 +1906,30 @@ kbd {
 .lang-switch {
     display: inline-flex;
     align-items: center;
-    padding: 2px;
+    height: 34px;
+    padding: 3px;
     border-radius: var(--radius-sm);
     background: var(--bg-input);
     border: 1px solid var(--border);
     gap: 2px;
+    flex-shrink: 0;
 }
 
 .lang-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
     border: none;
     background: transparent;
     color: var(--text-muted);
     font-size: 12px;
     font-weight: 600;
-    padding: 5px 9px;
+    padding: 0 9px;
     border-radius: 6px;
     cursor: pointer;
     line-height: 1;
+    white-space: nowrap;
     transition: background 0.15s, color 0.15s;
 }
 
@@ -1925,7 +1944,7 @@ kbd {
 
 /* Single-column Cloud Layout (Library hidden) */
 .app-shell.no-sidebar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     max-width: 1020px;
 }
 
@@ -2078,8 +2097,13 @@ kbd {
 
 @media (max-width: 980px) {
     .app-shell {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         padding: 16px;
+        gap: 16px;
+    }
+
+    .legal-footer {
+        padding: 0 16px;
     }
 
     .sidebar {
@@ -2091,7 +2115,7 @@ kbd {
 @media (max-width: 640px) {
     .topbar {
         height: auto;
-        padding: 10px 14px;
+        padding: 10px 12px;
         flex-direction: column;
         align-items: stretch;
         gap: 8px;
@@ -2117,14 +2141,18 @@ kbd {
     .hw-pill {
         margin-right: auto;
         font-size: 11.5px;
-        padding: 4px 9px;
+        padding: 4px 10px;
         gap: 5px;
     }
 
+    .lang-switch {
+        height: 32px;
+        padding: 3px;
+    }
+
     .lang-btn {
-        padding: 0 8px;
+        padding: 0 9px;
         font-size: 12px;
-        white-space: nowrap;
     }
 
     .icon-btn {
@@ -2133,20 +2161,225 @@ kbd {
         padding: 0 8px;
     }
 
+    .app-shell {
+        padding: 12px;
+        gap: 14px;
+    }
+
+    .main-col {
+        gap: 14px;
+    }
+
+    .card-header {
+        padding: 12px 14px;
+        gap: 10px;
+    }
+
+    .card-body {
+        padding: 14px;
+    }
+
+    .dropzone {
+        padding: 22px 14px;
+    }
+
+    .dropzone-title {
+        font-size: 14px;
+    }
+
+    .dropzone-sub {
+        font-size: 12.5px;
+    }
+
+    .yt-form {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .yt-btn {
+        width: 100%;
+    }
+
+    .section-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        margin: 16px 0 10px;
+    }
+
+    .quality-group {
+        flex-direction: column-reverse;
+        align-items: flex-start;
+        gap: 6px;
+    }
+
+    .mode-btn {
+        padding: 5px 10px;
+    }
+
     .model-grid {
         grid-template-columns: 1fr;
     }
 
-    .stem-row {
-        grid-template-columns: 1fr auto;
+    .action-row {
+        flex-direction: column;
+        align-items: stretch;
         gap: 8px;
+        margin-top: 14px;
+    }
+
+    .primary-btn {
+        width: 100%;
+    }
+
+    .process-status {
+        font-size: 12.5px;
+        text-align: center;
+    }
+
+    .job-progress {
+        padding: 12px 14px;
+    }
+
+    .job-progress-top {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+    }
+
+    .job-stage {
+        font-size: 12.5px;
+        line-height: 1.4;
+    }
+
+    .job-metrics {
+        width: 100%;
+        font-size: 12px;
+        gap: 6px;
+    }
+
+    .job-metrics strong {
+        margin-left: auto;
+    }
+
+    .job-steps {
+        gap: 6px 12px;
+    }
+
+    .job-step {
+        font-size: 11.5px;
+    }
+
+    .track-title,
+    .track-path {
+        max-width: 100%;
+    }
+
+    .transport {
+        padding: 12px 14px;
+    }
+
+    .transport-controls {
+        gap: 10px;
+    }
+
+    .master-vol {
+        width: 100%;
+    }
+
+    .master-vol input[type="range"] {
+        flex: 1;
+        width: auto;
+    }
+
+    .stem-row {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        gap: 10px 8px;
+        padding: 12px 14px;
+    }
+
+    .stem-label {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .ms-group {
+        grid-column: 2;
+        grid-row: 1;
+    }
+
+    .dl-btn {
+        grid-column: 3;
+        grid-row: 1;
     }
 
     .stem-vol {
         grid-column: 1 / -1;
+        grid-row: 2;
     }
 
     .vol-pct {
         display: none;
+    }
+
+    .shortcuts-bar {
+        display: none;
+    }
+
+    .lyrics-header,
+    .lyrics-methods-bar,
+    .lyrics-search-box,
+    .lyrics-busy-bar {
+        padding-left: 14px;
+        padding-right: 14px;
+    }
+
+    .lyrics-meta {
+        max-width: 100%;
+    }
+
+    .whisper-controls {
+        margin-left: 0;
+        width: 100%;
+    }
+
+    .offset-ctrl {
+        border-right: none;
+        padding-right: 0;
+        margin-right: 0;
+    }
+
+    .lyrics-search-form {
+        flex-wrap: wrap;
+    }
+
+    .lyrics-search-input {
+        min-width: 0;
+    }
+
+    .lyrics-viewport {
+        padding: 14px;
+    }
+
+    .legal-footer {
+        padding: 0 12px;
+        margin-bottom: 20px;
+    }
+
+    .legal-footer-summary {
+        padding: 10px 14px;
+        flex-wrap: wrap;
+        gap: 4px 10px;
+    }
+
+    .legal-footer-meta {
+        white-space: nowrap;
+    }
+
+    .toast {
+        left: 12px;
+        right: 12px;
+        bottom: 14px;
+        text-align: center;
     }
 }
