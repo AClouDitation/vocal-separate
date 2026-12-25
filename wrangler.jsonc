@@ -2,6 +2,10 @@
   "name": "vocal-separate",
   "main": "cloudflare/worker.js",
   "compatibility_date": "2025-12-01",
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
